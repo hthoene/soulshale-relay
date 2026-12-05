@@ -44,19 +44,53 @@ fn meminfo(text: &str, key: &str) -> Option<u64> {
     kib.checked_mul(1024)
 }
 
-/// The cgroup memory limit (v2, then v1).
+/// The process's own cgroup v2 directory: from `/proc/self/cgroup` (a systemd unit's limits
+/// live in its own cgroup, not at the root); in a container with a cgroup namespace this is
+/// `/sys/fs/cgroup` itself.
+fn cgroup_dir() -> Option<&'static std::path::Path> {
+    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let text = read("/proc/self/cgroup")?;
+        let rel = text.lines().find_map(|l| l.strip_prefix("0::"))?;
+        let dir = std::path::Path::new("/sys/fs/cgroup").join(rel.trim().trim_start_matches('/'));
+        dir.is_dir().then_some(dir)
+    })
+    .as_deref()
+}
+
+fn read_cgroup(file: &str) -> Option<String> {
+    read(cgroup_dir()?.join(file).to_str()?)
+}
+
+/// The cgroup memory limit: the smallest `memory.max` of the own cgroup and its parents (v2),
+/// else the v1 limit.
 fn cgroup_memory_limit() -> Option<u64> {
-    for path in [
-        "/sys/fs/cgroup/memory.max",
-        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
-    ] {
-        if let Some(v) = read(path).and_then(|t| t.trim().parse::<u64>().ok())
-            && v < (1 << 60)
+    let mut limit: Option<u64> = None;
+    let mut dir = cgroup_dir();
+    while let Some(d) = dir.filter(|d| d.starts_with("/sys/fs/cgroup")) {
+        if let Some(v) = std::fs::read_to_string(d.join("memory.max"))
+            .ok()
+            .and_then(|t| t.trim().parse::<u64>().ok())
         {
-            return Some(v);
+            limit = Some(limit.map_or(v, |l| l.min(v)));
         }
+        dir = d.parent();
     }
-    None
+    if limit.is_some() {
+        return limit;
+    }
+    read("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+        .and_then(|t| t.trim().parse::<u64>().ok())
+        .filter(|&v| v < (1 << 60))
+}
+
+/// The own cgroup's CPU quota as (quota, period) in microseconds, if it has one.
+fn cgroup_cpu_quota() -> Option<(u64, u64)> {
+    let text = read_cgroup("cpu.max")?;
+    let mut parts = text.split_whitespace();
+    let quota = parts.next()?.parse::<u64>().ok()?;
+    let period = parts.next()?.parse::<u64>().ok()?;
+    (quota > 0 && period > 0).then_some((quota, period))
 }
 
 /// Detects cores and memory.
@@ -104,6 +138,25 @@ struct CpuSample {
 }
 
 fn cpu_sample() -> Option<CpuSample> {
+    if let Some((quota, period)) = cgroup_cpu_quota()
+        && let Some(usage) = read_cgroup("cpu.stat").and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("usage_usec "))
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        })
+    {
+        // The cgroup's CPU time against what its quota allows in the same wall time.
+        static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let elapsed = EPOCH
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_micros();
+        let allowed = u64::try_from(elapsed * u128::from(quota) / u128::from(period)).ok()?;
+        return Some(CpuSample {
+            busy: usage,
+            total: allowed,
+        });
+    }
     let stat = read("/proc/stat")?;
     let line = stat.lines().next()?;
     let v: Vec<u64> = line
@@ -123,7 +176,7 @@ fn cpu_sample() -> Option<CpuSample> {
 fn memory_use() -> Option<f64> {
     if let (Some(limit), Some(current)) = (
         cgroup_memory_limit(),
-        read("/sys/fs/cgroup/memory.current").and_then(|t| t.trim().parse::<u64>().ok()),
+        read_cgroup("memory.current").and_then(|t| t.trim().parse::<u64>().ok()),
     ) {
         return Some(current as f64 / limit.max(1) as f64);
     }

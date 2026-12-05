@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `capacity.mode = "auto"` sees the limits of the relay's own cgroup (a systemd unit's
+  `MemoryMax` and `CPUQuota`), not only those of a container: memory and CPU use are measured
+  against them.
 - Generated names: every server gets a readable name such as `brave-otter-2741`, made from
   curated lists of harmless words, the first time it comes online; it stays with its key.
 - `names.custom = false` turns own names off: servers that ask for one are told clearly that
