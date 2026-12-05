@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>soulshale-relay</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main class="viz-root">
+  <header>
+    <h1>soulshale-relay <span id="where" class="muted"></span></h1>
+    <button id="logout" hidden>Log out</button>
+  </header>
+  <form id="login" hidden>
+    <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+    <button>Log in</button>
+    <p id="login-error" class="muted"></p>
+  </form>
+  <div id="app" hidden>
+    <section class="tiles" id="tiles"></section>
+    <section class="charts">
+      <figure>
+        <figcaption>Bandwidth, last 5 minutes</figcaption>
+        <div class="chart" id="chart-bw"></div>
+      </figure>
+      <figure>
+        <figcaption>Players and tunnels, last 5 minutes</figcaption>
+        <div class="chart" id="chart-pt"></div>
+      </figure>
+    </section>
+    <section>
+      <h2>Tunnels <span id="tunnel-count" class="muted"></span></h2>
+      <p id="action-result" class="muted" role="status"></p>
+      <table id="tunnels"><thead><tr>
+        <th>Name</th><th class="num">Players</th><th class="num">Down</th><th class="num">Up</th><th class="num">Online</th><th>Software</th><th>Address</th><th></th>
+      </tr></thead><tbody></tbody></table>
+    </section>
+    <section class="two">
+      <div>
+        <h2>Refused and dropped</h2>
+        <table id="drops"><thead><tr><th>Reason</th><th class="num">Total</th></tr></thead><tbody></tbody></table>
+      </div>
+      <div>
+        <h2>Relays</h2>
+        <table id="relays"><thead><tr><th>Id</th><th class="num">Load</th><th>State</th><th>Addresses</th><th>DNS</th></tr></thead><tbody></tbody></table>
+        <h2>Names and counters</h2>
+        <table id="counters"><tbody></tbody></table>
+      </div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

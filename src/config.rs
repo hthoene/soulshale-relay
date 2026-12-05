@@ -37,6 +37,12 @@ pub struct Config {
     pub status: Status,
     /// File with the banned keys, names and addresses.
     pub bans_file: PathBuf,
+    /// The web dashboard.
+    pub dashboard: Dashboard,
+    /// Several relays sharing one name registry.
+    pub cluster: Cluster,
+    /// Answering DNS for the domain.
+    pub dns: Dns,
 }
 
 /// Listen addresses.
@@ -77,9 +83,115 @@ pub struct Names {
     pub reserved: Vec<String>,
     /// Words no own name may contain.
     pub blocked_words: Vec<String>,
-    /// Days an own name stays bound to its key without the server coming online (0 = ever).
+    /// Days a name stays bound to its key without the server coming online (0 = ever).
     pub expire_days: u64,
+    /// Built-in word lists checked against own names (`en`, `de`, `impersonation`).
+    pub lists: Vec<String>,
+    /// Directory with the operator's own word lists (`*.txt`; `""` = none).
+    pub lists_dir: PathBuf,
+    /// An external service that checks new own names.
+    pub check: NameCheck,
 }
+
+/// Which external service checks new own names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckService {
+    /// None: only the word lists decide.
+    Off,
+    /// Jev (TypeSafe AI): one true/false question per name.
+    Jev,
+    /// Any HTTP service: `POST {"name": ...}`, answer `{"allow": true|false}`.
+    Http,
+    /// A program: the name as its last argument, exit 0 = allowed, 1 = refused.
+    Command,
+}
+
+/// What happens when the check service fails or is too slow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OnError {
+    /// The name is allowed (the word lists still apply).
+    Allow,
+    /// The name is refused for now; the server tries again later.
+    Deny,
+}
+
+/// An external service that checks new own names.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case", default)]
+pub struct NameCheck {
+    /// `off`, `jev`, `http` or `command`.
+    pub service: CheckService,
+    /// The endpoint (`jev`, `http`).
+    pub url: String,
+    /// Environment variable holding the API key (sent as a bearer token).
+    pub api_key_env: String,
+    /// Jev model.
+    pub model: String,
+    /// Jev: refuse at this probability of a problematic name or above.
+    pub threshold: f64,
+    /// Program and arguments (`command`).
+    pub command: Vec<String>,
+    /// Milliseconds the service may take.
+    pub timeout_ms: u64,
+    /// `allow` or `deny` when the service fails.
+    pub on_error: OnError,
+    /// Minutes an answer is reused.
+    pub cache_minutes: u64,
+}
+
+/// The web dashboard.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case", default)]
+pub struct Dashboard {
+    /// Serve it.
+    pub enabled: bool,
+    /// Listen address.
+    pub listen: SocketAddr,
+    /// Login password (`""` = `SOULSHALE_RELAY_DASHBOARD_PASSWORD`, else generated into
+    /// the state directory).
+    pub password: String,
+}
+
+/// Several relays sharing one name registry.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case", default)]
+pub struct Cluster {
+    /// Take part in a cluster.
+    pub enabled: bool,
+    /// This relay's id (`a-z`, `0-9`, `-`).
+    pub id: String,
+    /// The registry relay's tunnel port (`host:port`); `""` = this relay is the registry.
+    pub registry: String,
+    /// Shared secret of all relays (`""` = `SOULSHALE_RELAY_CLUSTER_SECRET`).
+    pub secret: String,
+    /// This relay's public IPv4 address.
+    pub public_ipv4: String,
+    /// This relay's public IPv6 address.
+    pub public_ipv6: String,
+    /// Host name servers check this relay's certificate against (`""` = the domain).
+    pub tls_name: String,
+    /// Player connections forwarded to other relays at once.
+    pub max_forwarded: u32,
+}
+
+/// Answering DNS for the domain.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case", default)]
+pub struct Dns {
+    /// UDP listen address (`""` = off).
+    pub listen: String,
+    /// Seconds answers may be cached.
+    pub ttl: u32,
+    /// Queries per address and second.
+    pub queries_per_second: f64,
+}
+
+/// Environment variable with the cluster secret.
+pub const CLUSTER_SECRET_ENV: &str = "SOULSHALE_RELAY_CLUSTER_SECRET";
+/// Environment variable with the dashboard password.
+pub const DASHBOARD_PASSWORD_ENV: &str = "SOULSHALE_RELAY_DASHBOARD_PASSWORD";
 
 /// `auto` or `manual`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -222,6 +334,9 @@ impl Default for Config {
             timeouts: Timeouts::default(),
             status: Status::default(),
             bans_file: PathBuf::from("bans.toml"),
+            dashboard: Dashboard::default(),
+            cluster: Cluster::default(),
+            dns: Dns::default(),
         }
     }
 }
@@ -269,6 +384,60 @@ impl Default for Names {
             .to_vec(),
             blocked_words: Vec::new(),
             expire_days: 60,
+            lists: ["en", "de", "impersonation"].map(String::from).to_vec(),
+            lists_dir: PathBuf::new(),
+            check: NameCheck::default(),
+        }
+    }
+}
+
+impl Default for NameCheck {
+    fn default() -> Self {
+        Self {
+            service: CheckService::Off,
+            url: String::new(),
+            api_key_env: "SOULSHALE_RELAY_CHECK_KEY".into(),
+            model: "jev-latest".into(),
+            threshold: 0.7,
+            command: Vec::new(),
+            timeout_ms: 3000,
+            on_error: OnError::Allow,
+            cache_minutes: 1440,
+        }
+    }
+}
+
+impl Default for Dashboard {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: SocketAddr::from(([127, 0, 0, 1], 9581)),
+            password: String::new(),
+        }
+    }
+}
+
+impl Default for Cluster {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            id: String::new(),
+            registry: String::new(),
+            secret: String::new(),
+            public_ipv4: String::new(),
+            public_ipv6: String::new(),
+            tls_name: String::new(),
+            max_forwarded: 5000,
+        }
+    }
+}
+
+impl Default for Dns {
+    fn default() -> Self {
+        Self {
+            listen: String::new(),
+            ttl: 30,
+            queries_per_second: 20.0,
         }
     }
 }
@@ -362,6 +531,7 @@ impl Config {
             &mut config.listen.admin_socket,
             &mut config.tls.cert,
             &mut config.tls.key,
+            &mut config.names.lists_dir,
         ] {
             if !p.as_os_str().is_empty() && p.is_relative() {
                 *p = base.join(&*p);
@@ -411,6 +581,22 @@ impl Config {
         if self.names.min_length < 1 || self.names.max_length > 63 {
             return Err("names: lengths must be 1 to 63".into());
         }
+        self.check_names()?;
+        self.check_cluster()?;
+        if !self.dns.listen.is_empty() {
+            self.dns
+                .listen
+                .parse::<SocketAddr>()
+                .map_err(|e| format!("dns.listen: {e}"))?;
+            if !(1..=86_400).contains(&self.dns.ttl) {
+                return Err("dns.ttl must be 1 to 86400".into());
+            }
+            if self.cluster.public_ipv4.is_empty() && self.cluster.public_ipv6.is_empty() {
+                return Err(
+                    "dns: set cluster.public-ipv4 and/or public-ipv6 (what DNS answers)".into(),
+                );
+            }
+        }
         let t = &self.timeouts;
         if [
             t.handshake,
@@ -425,6 +611,90 @@ impl Config {
             return Err("timeouts must be at least 1 second".into());
         }
         Ok(())
+    }
+
+    fn check_names(&self) -> Result<(), String> {
+        for list in &self.names.lists {
+            if crate::filter::builtin(list).is_none() {
+                return Err(format!(
+                    "names.lists: unknown list {list} (built in: {})",
+                    crate::filter::BUILTIN.join(", ")
+                ));
+            }
+        }
+        let c = &self.names.check;
+        match c.service {
+            CheckService::Off => {}
+            CheckService::Jev | CheckService::Http => {
+                if !(c.url.starts_with("https://") || c.url.starts_with("http://")) {
+                    return Err("names.check.url must be an http:// or https:// URL".into());
+                }
+            }
+            CheckService::Command => {
+                if c.command.first().is_none_or(String::is_empty) {
+                    return Err("names.check.command needs a program".into());
+                }
+            }
+        }
+        if !(0.0..=1.0).contains(&c.threshold) {
+            return Err("names.check.threshold must be 0 to 1".into());
+        }
+        if c.timeout_ms == 0 || c.timeout_ms > 30_000 {
+            return Err("names.check.timeout-ms must be 1 to 30000".into());
+        }
+        Ok(())
+    }
+
+    fn check_cluster(&self) -> Result<(), String> {
+        let c = &self.cluster;
+        for (key, ip) in [
+            ("public-ipv4", &c.public_ipv4),
+            ("public-ipv6", &c.public_ipv6),
+        ] {
+            if !ip.is_empty() {
+                let parsed: std::net::IpAddr =
+                    ip.parse().map_err(|e| format!("cluster.{key}: {e}"))?;
+                if parsed.is_ipv4() != (key == "public-ipv4") {
+                    return Err(format!("cluster.{key}: wrong address family"));
+                }
+            }
+        }
+        if !c.tls_name.is_empty() && !c.tls_name.split('.').all(crate::names::valid_chars) {
+            return Err("cluster.tls-name must be a host name".into());
+        }
+        if !c.enabled {
+            return Ok(());
+        }
+        if c.id.is_empty() || c.id.len() > 16 || !crate::names::valid_chars(&c.id) {
+            return Err("cluster.id must be 1 to 16 characters a-z, 0-9 and -".into());
+        }
+        if self.cluster_secret().len() < 32 {
+            return Err(format!(
+                "cluster.secret (or {CLUSTER_SECRET_ENV}) must have at least 32 characters"
+            ));
+        }
+        if c.public_ipv4.is_empty() && c.public_ipv6.is_empty() {
+            return Err("cluster: set public-ipv4 and/or public-ipv6".into());
+        }
+        Ok(())
+    }
+
+    /// The cluster secret: from the file, else from the environment.
+    pub fn cluster_secret(&self) -> String {
+        if self.cluster.secret.is_empty() {
+            std::env::var(CLUSTER_SECRET_ENV).unwrap_or_default()
+        } else {
+            self.cluster.secret.clone()
+        }
+    }
+
+    /// The host name servers check the certificate against.
+    pub fn tls_name(&self) -> &str {
+        if self.cluster.tls_name.is_empty() {
+            &self.domain
+        } else {
+            &self.cluster.tls_name
+        }
     }
 
     /// Players' address of a tunnel name.
