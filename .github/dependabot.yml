@@ -1,0 +1,20 @@
+# Keeps the pinned GitHub Actions (commit SHAs, version in the comment) and the Docker base
+# images (digests) current. Pull requests go to dev.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    groups:
+      base-images:
+        patterns: ["*"]
