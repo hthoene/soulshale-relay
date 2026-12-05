@@ -15,7 +15,7 @@
 # cargo-zigbuild, so multi-arch builds (linux/amd64, linux/arm64) need no emulation.
 
 # Base image by digest (Dependabot updates it, .github/dependabot.yml).
-FROM --platform=$BUILDPLATFORM rust:1.99.0-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS build
+FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
 # The downloaded tools are checked against these SHA-256 sums (per build machine architecture);
 # a new version needs its new sums.
 ARG ZIG_VERSION=0.14.1
