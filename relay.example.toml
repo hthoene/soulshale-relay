@@ -1,0 +1,131 @@
+# soulshale-relay configuration. Every key is shown with its default value; delete what you
+# do not change. Relative paths are relative to the directory of this file.
+
+# Players join a tunnel at <name>.<domain>. A DNS record for <domain> and a wildcard record
+# for *.<domain> must point to this machine. Required.
+domain = "tunnel.example.org"
+# Port players use to reach the relay (shown in tunnel addresses unless it is 25565). Only
+# change it when a firewall forwards another public port to listen.players.
+public-port = 25565
+# Directory for the bound tunnel names (names.tsv) and a generated certificate.
+state-dir = "state"
+# Log level: error, warn, info, debug or trace. Logs never contain player traffic.
+log-level = "info"
+# Banned keys, names and address ranges. Reloaded when it changes, on SIGHUP and with
+# `soulshale-relay ctl reload`; `ctl ban` and `ctl unban` edit it.
+bans-file = "bans.toml"
+
+[listen]
+# Players connect here: the public Minecraft port. Only Minecraft handshakes addressed to a
+# connected tunnel are accepted; everything else is closed at once.
+players = "0.0.0.0:25565"
+# Servers connect here: TLS control connections and one plain connection per player stream.
+tunnels = "0.0.0.0:25580"
+# Prometheus metrics (counts only) at http://<address>/metrics. Keep it on the loopback
+# interface or behind a firewall. "" = off.
+metrics = "127.0.0.1:9580"
+# Unix socket for `soulshale-relay ctl` (owner only). "" = off.
+admin-socket = "relay-admin.sock"
+
+[tls]
+# Certificate chain and private key (PEM) for the tunnel port, for example from Let's Encrypt
+# for <domain>. Reloaded with `ctl reload` and SIGHUP. Both empty: a self-signed certificate
+# is created in state-dir and its SHA-256 fingerprint is logged; servers then need that
+# fingerprint (Soulshale: tunnel.relay-fingerprint).
+cert = ""
+key = ""
+
+[names]
+# Servers may ask for an own name (/soulshale tunnel name <name>). Without one, or with this
+# off, a server gets a stable name derived from its key.
+custom = true
+# Shortest and longest own name (letters a-z, digits and -).
+min-length = 3
+max-length = 32
+# Names nobody gets.
+reserved = ["www", "mail", "ftp", "admin", "api", "app", "relay", "tunnel", "status", "metrics", "support", "help", "login", "auth", "root", "mc", "minecraft", "soulshale", "official", "staff"]
+# Words no own name may contain (lowercase).
+blocked-words = []
+# Days an own name stays bound to its key while the server does not come online; then anyone
+# may take it. 0 = forever.
+expire-days = 60
+
+[capacity]
+# "auto": the relay derives the most tunnels, players and bandwidth from the machine (CPU
+# cores, memory, cgroup limits, uplink-mbit) and refuses new tunnels and players while its
+# CPU, memory or uplink use is above the limits below; connected ones stay.
+# "manual": the fixed max-tunnels, max-players and bandwidth-mbit.
+# `soulshale-relay ctl set capacity.<key> <value>` changes these while running.
+mode = "auto"
+# Upload bandwidth of the machine in Mbit/s (auto). 0 = unknown: bandwidth does not limit.
+uplink-mbit = 0
+# Average bandwidth of one player in kbit/s (auto, with uplink-mbit).
+player-kbit = 400
+# Auto: above these shares of CPU, memory and uplink no new tunnels or players are accepted
+# (accepted again 10 points below).
+cpu-percent = 85
+memory-percent = 85
+bandwidth-percent = 90
+# Manual: tunnels at once, players at once over all tunnels, and the bandwidth of all tunnels
+# per direction in Mbit/s (0 = unlimited).
+max-tunnels = 500
+max-players = 5000
+bandwidth-mbit = 0
+
+[limits.tunnel]
+# Players at once per tunnel.
+max-players = 50
+# Bandwidth per tunnel in kbit/s, server to players and players to server (0 = unlimited).
+# When the relay's total bandwidth is limited, every busy tunnel gets an equal share.
+bandwidth-down-kbit = 50000
+bandwidth-up-kbit = 10000
+# New player connections (joins and server list pings) per second, and their burst.
+connections-per-second = 5.0
+connections-burst = 20
+# Player streams the server has not opened yet.
+max-pending = 16
+
+[limits.ip]
+# New player connections per address and second, their burst, and connections at once.
+connections-per-second = 1.0
+connections-burst = 10
+max-connections = 8
+# New connections to the tunnel port per address and second (every player stream is one),
+# and their burst.
+tunnel-connections-per-second = 10.0
+tunnel-connections-burst = 60
+# Tunnels at once per address.
+max-tunnels = 4
+# New keys per address and hour (a key that already has a tunnel name does not count).
+registrations-per-hour = 3
+# IPv6 addresses count per prefix of this length (one host usually has a whole /64).
+ipv6-prefix = 64
+# Addresses the limits track at once (bounds memory; when full, new addresses are refused).
+table-size = 200000
+
+[limits.global]
+# Player connections still in their handshake at once.
+max-pending = 4096
+# Connections to the tunnel port still in their TLS handshake or authentication at once.
+max-pending-tunnels = 256
+
+[timeouts]
+# Seconds a player has for the whole handshake (slow senders are closed).
+handshake = 5
+# Seconds a server has to open a player's stream.
+open = 10
+# Seconds a server has for the TLS handshake and authentication.
+tunnel-handshake = 10
+# Seconds a player stream may pass without a byte either way.
+idle = 90
+# Seconds between keep-alives on a control connection; three missed close it.
+keepalive = 15
+# Seconds a side may take no data before it is closed.
+write = 30
+
+[status]
+# Seconds the relay answers server list pings from a server's last answer, so pings do not
+# reach the server each time. 0 = ask the server for every ping.
+cache-seconds = 5
+# Largest status answer in KiB (the server icon is part of it).
+max-kib = 128

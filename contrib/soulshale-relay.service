@@ -1,0 +1,42 @@
+# systemd unit for soulshale-relay. Copy to /etc/systemd/system/, then:
+#   useradd --system --home /var/lib/soulshale-relay soulshale-relay
+#   install -d -o soulshale-relay /var/lib/soulshale-relay /etc/soulshale-relay
+#   soulshale-relay example-config > /etc/soulshale-relay/relay.toml   (set domain, tls)
+#   systemctl enable --now soulshale-relay
+# Reload bans and certificates: systemctl reload soulshale-relay
+[Unit]
+Description=soulshale-relay (Minecraft tunnel relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=soulshale-relay
+Group=soulshale-relay
+ExecStart=/usr/local/bin/soulshale-relay run -c /etc/soulshale-relay/relay.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+# Paths in relay.toml are relative to its directory; keep state in /var/lib.
+WorkingDirectory=/var/lib/soulshale-relay
+StateDirectory=soulshale-relay
+RuntimeDirectory=soulshale-relay
+# Every player uses two sockets and two pipes.
+LimitNOFILE=1048576
+# Binding 25565 needs no privilege; keep it that way.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/soulshale-relay /etc/soulshale-relay /run/soulshale-relay
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
