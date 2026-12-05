@@ -1,0 +1,124 @@
+name: Docker
+
+# The container image (linux/amd64, linux/arm64; Dockerfile). Every push and pull request builds
+# both platforms and checks the image; nothing is pushed. A release tag v<version> (e.g. v0.1.0,
+# the version of Cargo.toml) also pushes it to Docker Hub as <DOCKERHUB_USERNAME>/soulshale-relay
+# with the tags <version> and latest (latest not for pre-releases such as 0.2.0-beta.1), with an
+# SBOM and build provenance attestation, and signs it keylessly with cosign. The Docker Hub
+# secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN come from the docker-hub environment; without
+# them a tag only builds and checks the image.
+on:
+  push:
+    branches: [main, dev]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  image:
+    name: ${{ github.ref_type == 'tag' && 'Docker image' || 'Docker image (nothing pushed)' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # The Docker Hub secrets belong to the docker-hub environment, entered only by a tag push.
+    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'docker-hub' || '' }}
+    permissions:
+      contents: read
+      # Keyless cosign signature of the pushed image.
+      id-token: write
+    env:
+      PUSH: ${{ github.event_name == 'push' && github.ref_type == 'tag' && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+      IMAGE: ${{ secrets.DOCKERHUB_USERNAME || 'soulshale' }}/soulshale-relay
+    steps:
+      - name: Docker Hub secrets
+        if: github.event_name == 'push' && github.ref_type == 'tag' && env.PUSH != 'true'
+        run: echo "::notice::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN is not set; the image is built and checked but not pushed."
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      # The tag names the version of Cargo.toml.
+      - name: The tag matches the crate version
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          [ "$TAG" = "v$version" ] || { echo "::error::tag $TAG does not match version $version in Cargo.toml"; exit 1; }
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      # A published version tag is never pushed again.
+      - name: The version tag is not published yet
+        if: env.PUSH == 'true'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if out="$(docker buildx imagetools inspect "$IMAGE:${TAG#v}" 2>&1)"; then
+            echo "::error::$IMAGE:${TAG#v} is already published and stays as it is."
+            exit 1
+          fi
+          grep -qi 'not found' <<< "$out" || { echo "$out"; echo "::error::could not check $IMAGE:${TAG#v}"; exit 1; }
+      - id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=sha,format=short,enable=${{ github.ref_type != 'tag' }}
+          flavor: latest=auto
+          labels: |
+            org.opencontainers.image.title=soulshale-relay
+            org.opencontainers.image.description=Relay server for Soulshale tunnels: players join a home server without port forwarding.
+            org.opencontainers.image.licenses=Apache-2.0
+      # The amd64 image, loaded to look inside (from the build cache of earlier checks).
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: soulshale-relay:check
+          cache-from: type=gha
+          cache-to: ${{ env.PUSH != 'true' && 'type=gha,mode=max' || '' }}
+          no-cache: ${{ env.PUSH == 'true' }}
+      - name: Check the image
+        run: |
+          docker run --rm soulshale-relay:check --version
+          docker run --rm soulshale-relay:check example-config | grep -q '^\[listen\]'
+          id="$(docker create soulshale-relay:check)"
+          docker cp "$id:/licenses" licenses
+          docker rm "$id" > /dev/null
+          for file in LICENSE THIRD-PARTY-LICENSES; do
+            test -s "licenses/$file" || { echo "::error::/licenses/$file missing"; exit 1; }
+          done
+          grep -q '^musl (MIT)$' licenses/THIRD-PARTY-LICENSES
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        if: env.PUSH == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      # Both platforms (cross-compiled in the build stage, no emulation); checks build them
+      # without pushing. A pushed image is built from source only: no layers from the build
+      # cache, which pull requests write.
+      - id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          sbom: ${{ env.PUSH == 'true' }}
+          provenance: ${{ env.PUSH == 'true' && 'mode=max' || 'false' }}
+          cache-from: ${{ env.PUSH != 'true' && 'type=gha' || '' }}
+          cache-to: ${{ env.PUSH != 'true' && 'type=gha,mode=max' || '' }}
+          no-cache: ${{ env.PUSH == 'true' }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: env.PUSH == 'true'
+      # Keyless (GitHub OIDC): `cosign verify` checks it against this workflow.
+      - name: Sign the image
+        if: env.PUSH == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"

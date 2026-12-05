@@ -45,13 +45,8 @@ You need a machine with a public IPv4 (and optionally IPv6) address and a domain
    soulshale-relay run -c relay.toml
    ```
 
-   A systemd unit is in [contrib/soulshale-relay.service](contrib/soulshale-relay.service), a
-   container image is built by the [Dockerfile](Dockerfile):
-
-   ```sh
-   docker build -t soulshale-relay .
-   docker run -d --name relay -p 25565:25565 -p 25580:25580 -v "$PWD/relay:/data" soulshale-relay
-   ```
+   A systemd unit is in [contrib/soulshale-relay.service](contrib/soulshale-relay.service); for
+   Docker see [below](#docker).
 
    Raise the open file limit for many players (every player uses two sockets and two pipes);
    the unit sets `LimitNOFILE`.
@@ -66,6 +61,42 @@ You need a machine with a public IPv4 (and optionally IPv6) address and a domain
    ```
 
    then `/soulshale tunnel on` in game or in the console.
+
+
+## Docker
+
+The image [`thoenehannes/soulshale-relay`](https://hub.docker.com/r/thoenehannes/soulshale-relay) (linux/amd64, linux/arm64) holds one static binary and runs as uid 10001. `/data`
+holds `relay.toml` (the documented example is written on the first start: set `domain` and
+`tls` there, then restart), `bans.toml`, `state/` (keys, names, the self-signed certificate) and
+the admin socket. Port 25565 takes players, 25580 servers.
+
+```sh
+mkdir relay && sudo chown 10001:10001 relay
+docker run -d --name relay --restart unless-stopped \
+  -p 25565:25565 -p 25580:25580 --ulimit nofile=1048576 \
+  -v "$PWD/relay:/data" thoenehannes/soulshale-relay
+docker exec relay /soulshale-relay ctl status
+```
+
+Compose:
+
+```yaml
+services:
+  relay:
+    image: thoenehannes/soulshale-relay
+    restart: unless-stopped
+    ports:
+      - "25565:25565"
+      - "25580:25580"
+    ulimits:
+      nofile: 1048576
+    volumes:
+      - ./relay:/data
+```
+
+A certificate from the host goes into the volume (e.g. `relay/tls/`) and is named in
+`relay.toml` by its path in `/data`. Release images are signed with cosign (keyless) and carry an
+SBOM and build provenance. `docker build -t soulshale-relay .` builds the image from source.
 
 ## Admin commands
 

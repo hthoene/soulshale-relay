@@ -9,7 +9,9 @@ const USAGE: &str = "\
 soulshale-relay - relay for Soulshale tunnels
 
 USAGE:
-    soulshale-relay [run] [-c <relay.toml>]      run the relay
+    soulshale-relay [run] [-c <relay.toml>] [--init-config]
+                                                 run the relay; --init-config first writes the
+                                                 documented configuration if the file is missing
     soulshale-relay ctl [-c <relay.toml>] <command...>
                                                  send an admin command to the running relay
     soulshale-relay check-config [-c <relay.toml>]
@@ -35,7 +37,15 @@ fn main() -> ExitCode {
         }
     }
     match args.first().map(String::as_str) {
-        None | Some("run") => run(&config_path),
+        None | Some("run") => {
+            if args.iter().any(|a| a == "--init-config")
+                && let Err(e) = init_config(&config_path)
+            {
+                eprintln!("{}: {e}", config_path.display());
+                return ExitCode::FAILURE;
+            }
+            run(&config_path)
+        }
         Some("ctl") => ctl(&config_path, &args[1..]),
         Some("check-config") => match Config::load(&config_path) {
             Ok(_) => {
@@ -59,6 +69,20 @@ fn main() -> ExitCode {
             eprintln!("{USAGE}{}", admin::HELP);
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Writes the documented configuration to `path` unless a file is already there.
+fn init_config(path: &std::path::Path) -> std::io::Result<()> {
+    use std::io::Write;
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(mut file) => file.write_all(config::EXAMPLE.as_bytes()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
