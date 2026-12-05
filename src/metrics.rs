@@ -34,9 +34,11 @@ pub enum Drop {
     TunnelAuth,
     /// Tunnel port: a stream token nobody waits for.
     BadToken,
+    /// Forwarding to another relay failed or was over its limit.
+    Forward,
 }
 
-const DROPS: [&str; 11] = [
+const DROPS: [&str; 12] = [
     "banned",
     "ip_limit",
     "pending",
@@ -48,6 +50,7 @@ const DROPS: [&str; 11] = [
     "open_timeout",
     "tunnel_auth",
     "bad_token",
+    "forward",
 ];
 
 /// The counters.
@@ -67,7 +70,75 @@ pub struct Metrics {
     pub bytes_down: AtomicU64,
     /// Bytes players to servers.
     pub bytes_up: AtomicU64,
-    drops: [AtomicU64; 11],
+    /// Probes answered (servers choosing a relay).
+    pub probes: AtomicU64,
+    /// Player connections forwarded to another relay of the cluster.
+    pub forwarded: AtomicU64,
+    /// Player connections forwarded here by another relay.
+    pub forwarded_in: AtomicU64,
+    drops: [AtomicU64; 12],
+}
+
+/// One second of the relay.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct Sample {
+    /// Unix seconds.
+    pub t: u64,
+    /// Tunnels online.
+    pub tunnels: u64,
+    /// Players connected.
+    pub players: u64,
+    /// Bytes per second, servers to players.
+    pub down: u64,
+    /// Bytes per second, players to servers.
+    pub up: u64,
+    /// New player connections per second.
+    pub conns: u64,
+    /// Refused or dropped connections per second.
+    pub refused: u64,
+}
+
+/// Seconds of history the dashboard shows.
+pub const HISTORY: usize = 300;
+
+/// The last second and, with the dashboard on, the last five minutes.
+#[derive(Debug, Default)]
+pub struct Rates {
+    last: std::sync::Mutex<(u64, u64, u64, u64)>,
+    /// Recent seconds, oldest first.
+    pub history: std::sync::Mutex<std::collections::VecDeque<Sample>>,
+}
+
+impl Rates {
+    /// Takes the sample of the last second (kept only when `keep`).
+    pub fn sample(&self, relay: &Relay, keep: bool) {
+        let m = &relay.metrics;
+        let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        let now = (
+            get(&m.bytes_down),
+            get(&m.bytes_up),
+            get(&m.accepted),
+            m.drops().map(|(_, v)| v).sum::<u64>(),
+        );
+        let last = std::mem::replace(&mut *crate::limits::lock(&self.last), now);
+        if !keep {
+            return;
+        }
+        let sample = Sample {
+            t: crate::names::unix_now(),
+            tunnels: relay.registry.len() as u64,
+            players: relay.players(),
+            down: now.0.saturating_sub(last.0),
+            up: now.1.saturating_sub(last.1),
+            conns: now.2.saturating_sub(last.2),
+            refused: now.3.saturating_sub(last.3),
+        };
+        let mut h = crate::limits::lock(&self.history);
+        if h.len() >= HISTORY {
+            h.pop_front();
+        }
+        h.push_back(sample);
+    }
 }
 
 impl Metrics {
@@ -182,6 +253,30 @@ pub fn render(relay: &Relay) -> String {
         "counter",
         "Bytes servers to players.",
         get(&m.bytes_down),
+    );
+    line(
+        "probes_total",
+        "counter",
+        "Probes answered (servers choosing a relay).",
+        get(&m.probes),
+    );
+    line(
+        "forwarded_total",
+        "counter",
+        "Player connections forwarded to another relay of the cluster.",
+        get(&m.forwarded),
+    );
+    line(
+        "forwarded_in_total",
+        "counter",
+        "Player connections forwarded here by another relay.",
+        get(&m.forwarded_in),
+    );
+    line(
+        "load_permille",
+        "gauge",
+        "Load in per mille, as reported to servers choosing a relay.",
+        u64::from(relay.load_permille()),
     );
     line(
         "bytes_up_total",

@@ -7,9 +7,15 @@
 pub mod admin;
 pub mod bans;
 pub mod capacity;
+pub mod checker;
 pub mod client;
+pub mod cluster;
 pub mod config;
+pub mod dashboard;
+pub mod dns;
+pub mod filter;
 pub mod handshake;
+pub mod httpc;
 pub mod limits;
 pub mod logger;
 pub mod metrics;
@@ -20,6 +26,7 @@ pub mod pump;
 pub mod relay;
 pub mod tls;
 pub mod tunnels;
+pub mod words;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -38,6 +45,10 @@ pub struct Running {
     pub tunnels: SocketAddr,
     /// Metrics endpoint, if on.
     pub metrics: Option<SocketAddr>,
+    /// Dashboard, if on.
+    pub dashboard: Option<SocketAddr>,
+    /// DNS responder, if on.
+    pub dns: Option<SocketAddr>,
 }
 
 /// Binds the ports and starts serving on the current Tokio runtime.
@@ -64,7 +75,15 @@ pub async fn start(
             .map_err(|e| format!("listen.metrics: {e}"))?;
         Some(bind(addr).await?)
     };
+    let dns = dns::bind(&relay).await?;
+    let dashboard = if config.dashboard.enabled {
+        Some(bind(config.dashboard.listen).await?)
+    } else {
+        None
+    };
     let running = Running {
+        dashboard: dashboard.as_ref().and_then(|d| d.local_addr().ok()),
+        dns: dns.as_ref().and_then(|d| d.local_addr().ok()),
         players: players.local_addr().map_err(|e| e.to_string())?,
         tunnels: tunnels.local_addr().map_err(|e| e.to_string())?,
         metrics: metrics.as_ref().and_then(|m| m.local_addr().ok()),
@@ -80,6 +99,15 @@ pub async fn start(
             config.listen.admin_socket.clone(),
             Arc::clone(&relay),
         ));
+    }
+    if let Some(d) = dns {
+        tokio::spawn(dns::serve(d, Arc::clone(&relay)));
+    }
+    if let Some(d) = dashboard {
+        dashboard::start(d, Arc::clone(&relay))?;
+    }
+    if config.cluster.enabled && !config.cluster.registry.is_empty() {
+        tokio::spawn(cluster::uplink(Arc::clone(&relay)));
     }
     tokio::spawn(relay::maintenance(Arc::clone(&relay)));
     let totals = relay.totals();

@@ -273,6 +273,15 @@ pub async fn open_stream(
     Ok((s, addr))
 }
 
+/// Asks the relay at `addr` (tunnel port) for its load, id and certificate name.
+pub async fn probe(addr: SocketAddr) -> std::io::Result<proto::Probe> {
+    let mut s = TcpStream::connect(addr).await?;
+    s.write_all(&proto::PROBE_MAGIC).await?;
+    let mut buf = Vec::new();
+    proto::read_frame(&mut s, &mut buf).await?;
+    proto::Probe::decode(&buf).ok_or_else(|| std::io::ErrorKind::InvalidData.into())
+}
+
 /// A new random key pair (PKCS#8).
 pub fn generate_key() -> Result<Vec<u8>, String> {
     Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())

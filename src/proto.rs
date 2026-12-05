@@ -18,6 +18,48 @@ pub const MAX_FRAME: usize = 1024;
 pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-soulshale-relay-auth";
 /// Prefix of the signed message.
 pub const AUTH_CONTEXT: &[u8] = b"soulshale-relay auth v1\0";
+/// First bytes of a probe: the relay answers with its load and closes.
+pub const PROBE_MAGIC: [u8; 8] = *b"SSRPROB1";
+
+/// A relay's answer to a probe: how loaded it is, whether it takes new tunnels, its id and
+/// the host name its certificate is checked against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    /// Load in per mille (the highest of tunnels, players, CPU and memory against their limits).
+    pub load: u16,
+    /// New tunnels are accepted.
+    pub accepting: bool,
+    /// The relay's id (empty outside a cluster).
+    pub id: String,
+    /// The certificate's host name.
+    pub tls_name: String,
+}
+
+impl Probe {
+    /// The answer with its length prefix: version 1, load, flags, id, TLS name.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut b = vec![1];
+        b.extend_from_slice(&self.load.to_be_bytes());
+        b.push(u8::from(self.accepting));
+        put_str(&mut b, &self.id);
+        put_str(&mut b, &self.tls_name);
+        framed(b)
+    }
+
+    /// Decodes an answer body (without the length prefix).
+    pub fn decode(body: &[u8]) -> Option<Self> {
+        let mut r = Reader(body);
+        if r.u8()? != 1 {
+            return None;
+        }
+        Some(Self {
+            load: u16::from_be_bytes(r.array()?),
+            accepting: r.u8()? & 1 == 1,
+            id: r.str()?,
+            tls_name: r.str()?,
+        })
+    }
+}
 
 /// The message a server signs: context, the relay's nonce and the TLS exporter value, so a
 /// signature is good for this one connection only.
@@ -49,6 +91,10 @@ pub enum Refusal {
     Shutdown = 9,
     /// The same key connected again.
     Replaced = 10,
+    /// The relay gives no own names.
+    NamesOff = 11,
+    /// The relay cannot take the tunnel right now (name registry unreachable).
+    Unavailable = 12,
 }
 
 impl Refusal {
@@ -65,6 +111,8 @@ impl Refusal {
             8 => Self::Kicked,
             9 => Self::Shutdown,
             10 => Self::Replaced,
+            11 => Self::NamesOff,
+            12 => Self::Unavailable,
             _ => return None,
         })
     }
@@ -73,7 +121,12 @@ impl Refusal {
     pub fn retry(self) -> bool {
         matches!(
             self,
-            Self::Full | Self::RateLimited | Self::Shutdown | Self::Kicked | Self::Replaced
+            Self::Full
+                | Self::RateLimited
+                | Self::Shutdown
+                | Self::Kicked
+                | Self::Replaced
+                | Self::Unavailable
         )
     }
 }
@@ -125,37 +178,37 @@ pub enum RelayMsg {
     Pong(u64),
 }
 
-fn put_str(out: &mut Vec<u8>, s: &str) {
+pub(crate) fn put_str(out: &mut Vec<u8>, s: &str) {
     let s = s.get(..s.len().min(255)).unwrap_or_default();
     out.push(s.len() as u8);
     out.extend_from_slice(s.as_bytes());
 }
 
 /// Reads fields of a frame.
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
+    pub(crate) fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
         let (head, rest) = self.0.split_at_checked(n)?;
         self.0 = rest;
         Some(head)
     }
-    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+    pub(crate) fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
         self.bytes(N)?.try_into().ok()
     }
-    fn u8(&mut self) -> Option<u8> {
+    pub(crate) fn u8(&mut self) -> Option<u8> {
         self.array::<1>().map(|[b]| b)
     }
-    fn str(&mut self) -> Option<String> {
+    pub(crate) fn str(&mut self) -> Option<String> {
         let n = usize::from(self.u8()?);
         String::from_utf8(self.bytes(n)?.to_vec()).ok()
     }
-    fn end(&self) -> Option<()> {
+    pub(crate) fn end(&self) -> Option<()> {
         self.0.is_empty().then_some(())
     }
 }
 
-fn framed(body: Vec<u8>) -> Vec<u8> {
+pub(crate) fn framed(body: Vec<u8>) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len() + 2);
     out.extend_from_slice(&(body.len() as u16).to_be_bytes());
     out.extend_from_slice(&body);
@@ -388,6 +441,13 @@ mod tests {
         for m in relay {
             assert_eq!(RelayMsg::decode(&m.encode()[2..]), Some(m));
         }
+        let probe = Probe {
+            load: 420,
+            accepting: true,
+            id: "eu1".into(),
+            tls_name: "eu1.relays.example.org".into(),
+        };
+        assert_eq!(Probe::decode(&probe.encode()[2..]), Some(probe));
         assert_eq!(ServerMsg::decode(&[3, 0, 0]), None);
         assert_eq!(RelayMsg::decode(&[0x84, 1]), None);
     }

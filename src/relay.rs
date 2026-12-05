@@ -15,6 +15,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::bans::Bans;
 use crate::capacity::{self, Load, Machine, Totals};
 use crate::config::Config;
+use crate::filter::NameFilter;
 use crate::limits::{Bandwidth, IpEntry, IpGuard, IpTable, TokenBucket, lock};
 use crate::metrics::Metrics;
 use crate::names::NameStore;
@@ -113,15 +114,17 @@ impl Registry {
             .insert(t.name.clone(), t)
     }
 
-    /// Removes the tunnel of `name` if it is the connection `id`.
-    pub fn remove(&self, name: &str, id: u64) {
+    /// Removes the tunnel of `name` if it is the connection `id`; true when it was.
+    pub fn remove(&self, name: &str, id: u64) -> bool {
         let mut map = self
             .by_name
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if map.get(name).is_some_and(|t| t.id == id) {
             map.remove(name);
+            return true;
         }
+        false
     }
 
     /// All tunnels.
@@ -264,6 +267,14 @@ pub struct Relay {
     pub player_count: AtomicU64,
     /// Set on shutdown.
     pub shutdown: watch::Sender<bool>,
+    /// The cluster (or this relay alone).
+    pub cluster: crate::cluster::Cluster,
+    /// Word lists for own names.
+    pub filter: RwLock<Arc<NameFilter>>,
+    /// The external name check.
+    pub checker: crate::checker::Checker,
+    /// Rates of the last second and their recent history (dashboard).
+    pub rates: crate::metrics::Rates,
     next_id: AtomicU64,
     bans_mtime: Mutex<Option<std::time::SystemTime>>,
 }
@@ -279,8 +290,10 @@ impl Relay {
             config.names.expire_days,
         )
         .map_err(|e| format!("names.tsv: {e}"))?;
+        let filter = NameFilter::load(&config.names.lists, &config.names.lists_dir)?;
         let (acceptor, fp) = crate::tls::acceptor(&config)?;
         let tls = Tls(acceptor, fp);
+        let cluster = crate::cluster::Cluster::new(&config);
         let table = config.limits.ip.table_size;
         let machine = capacity::detect();
         let relay = Arc::new(Self {
@@ -306,6 +319,10 @@ impl Relay {
             global_up: Bandwidth::new(0),
             player_count: AtomicU64::new(0),
             shutdown: watch::channel(false).0,
+            cluster,
+            filter: RwLock::new(Arc::new(filter)),
+            checker: crate::checker::Checker::default(),
+            rates: crate::metrics::Rates::default(),
             next_id: AtomicU64::new(1),
             bans_mtime: Mutex::new(None),
         });
@@ -322,6 +339,50 @@ impl Relay {
     /// The current bans.
     pub fn bans(&self) -> Arc<Bans> {
         read(&self.bans)
+    }
+
+    /// The word lists in effect.
+    pub fn filter(&self) -> Arc<NameFilter> {
+        read(&self.filter)
+    }
+
+    /// Load in per mille: the highest of tunnels, players, CPU and memory against their
+    /// limits.
+    pub fn load_permille(&self) -> u16 {
+        let c = self.config();
+        let t = self.totals();
+        let share = |v: u64, max: u64| (v.saturating_mul(1000)).checked_div(max).unwrap_or(1000);
+        let mut load = share(self.registry.len() as u64, t.max_tunnels)
+            .max(share(self.players(), t.max_players));
+        if c.capacity.mode == crate::config::Mode::Auto {
+            let rel = |v: u64, percent: u8| v.saturating_mul(100) / u64::from(percent.max(1));
+            load = load
+                .max(rel(
+                    self.load.cpu.load(Ordering::Relaxed),
+                    c.capacity.cpu_percent,
+                ))
+                .max(rel(
+                    self.load.memory.load(Ordering::Relaxed),
+                    c.capacity.memory_percent,
+                ));
+        }
+        u16::try_from(load.min(1000)).unwrap_or(1000)
+    }
+
+    /// Whether new tunnels are taken now.
+    pub fn accepting(&self) -> bool {
+        !self.load.busy() && (self.registry.len() as u64) < self.totals().max_tunnels
+    }
+
+    /// The answer to a probe.
+    pub fn probe(&self) -> crate::proto::Probe {
+        let config = self.config();
+        crate::proto::Probe {
+            load: self.load_permille(),
+            accepting: self.accepting() && self.cluster.connected(),
+            id: config.cluster.id.clone(),
+            tls_name: config.tls_name().to_owned(),
+        }
     }
 
     /// The totals of the current settings.
@@ -378,13 +439,23 @@ impl Relay {
             if format!("{:?}", new.listen) != format!("{:?}", old.listen)
                 || new.domain != old.domain
                 || new.state_dir != old.state_dir
+                || format!("{:?}", new.cluster) != format!("{:?}", old.cluster)
+                || format!("{:?}", new.dns) != format!("{:?}", old.dns)
+                || format!("{:?}", new.dashboard) != format!("{:?}", old.dashboard)
             {
-                notes.push_str("listen, domain and state-dir take effect after a restart\n");
+                notes.push_str(
+                    "listen, domain, state-dir, cluster, dns and dashboard take effect after a restart\n",
+                );
             }
             self.set_config(new);
         }
         let (acceptor, fp) = crate::tls::acceptor(&self.config())?;
         write(&self.tls, Tls(acceptor, fp));
+        let config = self.config();
+        let filter = NameFilter::load(&config.names.lists, &config.names.lists_dir)?;
+        notes.push_str(&format!("name lists: {} entries\n", filter.len()));
+        write(&self.filter, Arc::new(filter));
+        self.checker.clear();
         self.reload_bans()?;
         notes.push_str("reloaded");
         Ok(notes)
@@ -422,6 +493,11 @@ impl Relay {
         *last_total = (down, up);
         if round.is_multiple_of(2) {
             self.load.sample(&config.capacity, throughput);
+        }
+        self.rates.sample(self, config.dashboard.enabled);
+        if round.is_multiple_of(5) {
+            self.cluster
+                .set_load(self.load_permille(), self.accepting());
         }
         if round.is_multiple_of(5) {
             let now = mtime(&config.bans_file);

@@ -32,22 +32,16 @@ pub async fn serve(listener: TcpListener, relay: Arc<Relay>) {
             }
         };
         relay.metrics.accepted.fetch_add(1, Ordering::Relaxed);
-        if relay.bans().ip(addr.ip()) {
-            relay.metrics.drop(Why::Banned);
-            continue;
-        }
-        let config = relay.config();
-        let ip = &config.limits.ip;
-        let key = IpKey::new(addr.ip(), ip.ipv6_prefix);
-        let Some(guard) = admit_ip(
-            &relay.ip_players,
-            key,
-            ip.connections_per_second,
-            f64::from(ip.connections_burst),
-            ip.max_connections,
-        ) else {
-            relay.metrics.drop(Why::IpLimit);
-            continue;
+        // Another relay of the cluster forwards a player: the PROXY header names it, and the
+        // limits apply to that address.
+        let from_peer = relay.cluster.is_peer(addr.ip());
+        let guard = if from_peer {
+            None
+        } else {
+            let Some(guard) = admit(&relay, addr) else {
+                continue;
+            };
+            Some(guard)
         };
         let Ok(permit) = Arc::clone(&relay.pending_players).try_acquire_owned() else {
             relay.metrics.drop(Why::Pending);
@@ -59,6 +53,48 @@ pub async fn serve(listener: TcpListener, relay: Arc<Relay>) {
             player(socket, addr, relay, guard, permit).await;
         });
     }
+}
+
+/// Bans and limits of a player's address; `None` drops the connection.
+fn admit(relay: &Relay, addr: SocketAddr) -> Option<IpGuard> {
+    if relay.bans().ip(addr.ip()) {
+        relay.metrics.drop(Why::Banned);
+        return None;
+    }
+    let config = relay.config();
+    let ip = &config.limits.ip;
+    let key = IpKey::new(addr.ip(), ip.ipv6_prefix);
+    let guard = admit_ip(
+        &relay.ip_players,
+        key,
+        ip.connections_per_second,
+        f64::from(ip.connections_burst),
+        ip.max_connections,
+    );
+    if guard.is_none() {
+        relay.metrics.drop(Why::IpLimit);
+    }
+    guard
+}
+
+/// Reads the PROXY v2 header another relay sends first: the player's address.
+async fn read_proxy(socket: &mut TcpStream, relay: &Relay) -> Option<SocketAddr> {
+    let wait = Duration::from_secs(relay.config().timeouts.handshake);
+    tokio::time::timeout(wait, async {
+        let mut head = [0u8; 16];
+        socket.read_exact(&mut head).await.ok()?;
+        let len = usize::from(u16::from_be_bytes([head[14], head[15]]));
+        if len > 216 {
+            return None;
+        }
+        let mut full = head.to_vec();
+        full.resize(16 + len, 0);
+        socket.read_exact(&mut full[16..]).await.ok()?;
+        proto::parse_proxy_v2(&full).map(|(src, _)| src)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The bytes read so far: the handshake and what came with it.
@@ -125,16 +161,35 @@ async fn read_handshake(
 
 async fn player(
     mut socket: TcpStream,
-    addr: SocketAddr,
+    mut addr: SocketAddr,
     relay: Arc<Relay>,
-    _ip: IpGuard,
+    guard: Option<IpGuard>,
     permit: tokio::sync::OwnedSemaphorePermit,
 ) {
+    let forwarded = guard.is_none();
+    let _ip = match guard {
+        Some(g) => g,
+        None => {
+            let Some(player) = read_proxy(&mut socket, &relay).await else {
+                relay.metrics.drop(Why::BadHandshake);
+                return;
+            };
+            addr = player;
+            relay.metrics.forwarded_in.fetch_add(1, Ordering::Relaxed);
+            let Some(g) = admit(&relay, addr) else { return };
+            g
+        }
+    };
     let Some((head, protocol, intent, name)) = read_handshake(&mut socket, &relay).await else {
         return;
     };
     drop(permit);
     let Some(tunnel) = relay.registry.get(&name) else {
+        // Online on another relay of the cluster: pass the player on (once).
+        if !forwarded && let Some(peer) = relay.cluster.locate(&name) {
+            forward(socket, addr, &relay, &peer, &head).await;
+            return;
+        }
         relay.metrics.drop(Why::UnknownTunnel);
         return;
     };
@@ -154,6 +209,67 @@ async fn player(
         Intent::Status => status(socket, addr, local, &relay, &tunnel, &head, protocol).await,
         Intent::Login | Intent::Transfer => join(socket, addr, local, &relay, &tunnel, &head).await,
     }
+}
+
+/// Passes a player to the relay the tunnel is online on: its PROXY header with the player's
+/// address, the bytes read so far, then both ways until either side closes.
+async fn forward(
+    mut socket: TcpStream,
+    addr: SocketAddr,
+    relay: &Relay,
+    peer: &crate::cluster::PeerInfo,
+    head: &Head,
+) {
+    let config = relay.config();
+    let Some(target) = peer.players_addr() else {
+        relay.metrics.drop(Why::Forward);
+        return;
+    };
+    let forwarding = &relay.cluster.forwarding;
+    if !crate::relay::increment_below(forwarding, config.cluster.max_forwarded) {
+        relay.metrics.drop(Why::Forward);
+        return;
+    }
+    let wait = Duration::from_secs(config.timeouts.handshake);
+    let me = relay.cluster.me();
+    let source = match target {
+        SocketAddr::V4(_) => me.ipv4.map(std::net::IpAddr::V4),
+        SocketAddr::V6(_) => me.ipv6.map(std::net::IpAddr::V6),
+    };
+    let connected = tokio::time::timeout(wait, async {
+        let mut s = connect_from(source, target).await?;
+        let _ = s.set_nodelay(true);
+        let mut first = proto::proxy_v2(addr, target);
+        first.extend_from_slice(head.bytes());
+        s.write_all(&first).await?;
+        Ok::<_, std::io::Error>(s)
+    })
+    .await;
+    if let Ok(Ok(mut server)) = connected {
+        relay.metrics.forwarded.fetch_add(1, Ordering::Relaxed);
+        let _ = tokio::io::copy_bidirectional(&mut socket, &mut server).await;
+    } else {
+        relay.metrics.drop(Why::Forward);
+    }
+    forwarding.fetch_sub(1, Ordering::AcqRel);
+}
+
+/// Connects from this relay's public address when it is on this machine (the other relay
+/// trusts PROXY headers from that address only), else from wherever the system chooses.
+async fn connect_from(
+    source: Option<std::net::IpAddr>,
+    target: SocketAddr,
+) -> std::io::Result<TcpStream> {
+    if let Some(ip) = source {
+        let socket = match target {
+            SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+            SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+        };
+        if socket.bind(SocketAddr::new(ip, 0)).is_ok() {
+            return socket.connect(target).await;
+        }
+    }
+    TcpStream::connect(target).await
 }
 
 async fn disconnect(socket: &mut TcpStream, message: &str) {

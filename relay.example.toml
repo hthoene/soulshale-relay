@@ -36,8 +36,9 @@ cert = ""
 key = ""
 
 [names]
-# Servers may ask for an own name (/soulshale tunnel name <name>). Without one, or with this
-# off, a server gets a stable name derived from its key.
+# Servers may ask for an own name (/soulshale tunnel name <name>). Off: every server gets a
+# generated name such as brave-otter-2741 (curated harmless words and a number); servers that
+# ask for an own name are told that this relay gives none. Own names given before stay.
 custom = true
 # Shortest and longest own name (letters a-z, digits and -).
 min-length = 3
@@ -46,9 +47,45 @@ max-length = 32
 reserved = ["www", "mail", "ftp", "admin", "api", "app", "relay", "tunnel", "status", "metrics", "support", "help", "login", "auth", "root", "mc", "minecraft", "soulshale", "official", "staff"]
 # Words no own name may contain (lowercase).
 blocked-words = []
-# Days an own name stays bound to its key while the server does not come online; then anyone
-# may take it. 0 = forever.
+# Days a name stays bound to its key while the server does not come online; then anyone may
+# take it. 0 = forever.
 expire-days = 60
+# Built-in word lists against offensive, hateful, sexual and impersonating own names: "en",
+# "de", "impersonation". Names are compared after removing dashes, reading leetspeak digits as
+# letters and collapsing repeated letters.
+lists = ["en", "de", "impersonation"]
+# A directory with your own lists: every *.txt in it, one entry per line, # comments. A plain
+# entry blocks every name containing it; "=word" blocks it only as the whole name or one
+# dash-separated part. Reloaded with `ctl reload` and SIGHUP. "" = none.
+lists-dir = ""
+
+[names.check]
+# An external service that checks new own names after the lists (only the requested name is
+# sent, never keys or addresses; answers are cached):
+# "off"     - the lists alone decide.
+# "jev"     - Jev (TypeSafe AI): one true/false question "is this name problematic"; the name
+#             is refused at a probability of `threshold` or more. url = the API endpoint, e.g.
+#             "https://api.typesafe.ai/v1/systemone"; the API key from `api-key-env`.
+# "http"    - any service: POST {"name": "..."} to url, answer {"allow": true|false}; a key in
+#             `api-key-env` is sent as "Authorization: Bearer <key>".
+# "command" - a program: the name as its last argument; exit 0 = allowed, 1 = refused.
+service = "off"
+url = ""
+# Environment variable with the API key; never put the key into this file.
+api-key-env = "SOULSHALE_RELAY_CHECK_KEY"
+# Jev model.
+model = "jev-latest"
+# Jev: refuse at this probability of a problematic name or above (0 to 1).
+threshold = 0.7
+# Program and arguments ("command").
+command = []
+# Milliseconds the service may take.
+timeout-ms = 3000
+# When the service fails or is too slow: "allow" (only the lists decide) or "deny" (the server
+# is told to try again later).
+on-error = "allow"
+# Minutes an answer is reused.
+cache-minutes = 1440
 
 [capacity]
 # "auto": the relay derives the most tunnels, players and bandwidth from the machine (CPU
@@ -129,3 +166,48 @@ write = 30
 cache-seconds = 5
 # Largest status answer in KiB (the server icon is part of it).
 max-kib = 128
+
+[dashboard]
+# A small web page with live statistics (tunnels, players, bandwidth, connections per second,
+# refusals by reason, capacity, every tunnel) and admin actions (kick, ban, rename, withdraw a
+# name). No external assets, no tracking. Off, nothing listens and no history is kept.
+enabled = false
+# Keep it on the loopback interface and reach it through an SSH tunnel or a reverse proxy
+# with TLS.
+listen = "127.0.0.1:9581"
+# Login password. "" = the environment variable SOULSHALE_RELAY_DASHBOARD_PASSWORD, else one
+# is generated into <state-dir>/dashboard-password.
+password = ""
+
+[cluster]
+# Several relays as one: they share one name registry, so a name is unique and the same on
+# every relay, and servers choose the best relay by themselves. See README.md.
+enabled = false
+# This relay's id: 1 to 16 characters a-z, 0-9 and -, e.g. "eu1".
+id = ""
+# The registry relay's tunnel port (host:port). "" = this relay is the registry (exactly one).
+registry = ""
+# Shared secret of all relays, at least 32 characters. Better: "" and the environment variable
+# SOULSHALE_RELAY_CLUSTER_SECRET.
+secret = ""
+# This relay's public addresses: what the DNS responder answers for tunnels online here, and
+# where other relays pass players on to. At least one with the cluster or DNS on.
+public-ipv4 = ""
+public-ipv6 = ""
+# The host name servers check this relay's certificate against. "" = domain. With several
+# relays, give each its own name and certificate (e.g. eu1.relays.example.org); servers
+# learn it from the relay. It must be inside the parent domain of the domain servers use.
+tls-name = ""
+# Player connections passed on to other relays at once (a player whose tunnel is on another
+# relay, e.g. while DNS still has an old answer).
+max-forwarded = 5000
+
+[dns]
+# Answer DNS for the domain (UDP), so <name>.<domain> always leads to the relay the tunnel is
+# on: delegate the domain to the relays (NS records). "" = off: use a wildcard record instead.
+# Port 53 needs CAP_NET_BIND_SERVICE (see contrib/soulshale-relay.service).
+listen = ""
+# Seconds answers may be cached.
+ttl = 30
+# Queries per address and second.
+queries-per-second = 20.0

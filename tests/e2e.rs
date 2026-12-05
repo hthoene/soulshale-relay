@@ -223,7 +223,7 @@ async fn handshake_floods_are_cut_off_before_they_cost() {
 #[tokio::test]
 async fn per_address_limits() {
     let r = relay("").await;
-    admin::run(&r.relay, "set limits.ip.max-connections 2");
+    admin::run(&r.relay, "set limits.ip.max-connections 2").await;
     let mut open = Vec::new();
     for _ in 0..2 {
         open.push(TcpStream::connect(r.players).await.unwrap());
@@ -246,14 +246,14 @@ async fn full_tunnels_and_relays_say_so() {
     second.write_all(&hs("castle.relay.test", 2)).await.unwrap();
     let got = read_all(&mut second).await;
     assert!(String::from_utf8_lossy(&got).contains("This server is full"));
-    admin::run(&r.relay, "set capacity.mode manual");
-    admin::run(&r.relay, "set capacity.max-players 0");
-    admin::run(&r.relay, "set limits.tunnel.max-players 10");
+    admin::run(&r.relay, "set capacity.mode manual").await;
+    admin::run(&r.relay, "set capacity.max-players 0").await;
+    admin::run(&r.relay, "set limits.tunnel.max-players 10").await;
     let mut third = TcpStream::connect(r.players).await.unwrap();
     third.write_all(&hs("castle.relay.test", 2)).await.unwrap();
     let got = read_all(&mut third).await;
     assert!(String::from_utf8_lossy(&got).contains("relay is full"));
-    admin::run(&r.relay, "set capacity.max-tunnels 1");
+    admin::run(&r.relay, "set capacity.max-tunnels 1").await;
     assert!(matches!(
         connect(&r, &key(), "").await,
         Err(client::Error::Refused(Refusal::Full, _))
@@ -278,7 +278,11 @@ async fn names_bans_and_kicks() {
             "{bad}"
         );
     }
-    assert!(admin::run(&r.relay, "kick castle").starts_with("closed"));
+    assert!(
+        admin::run(&r.relay, "kick castle")
+            .await
+            .starts_with("closed")
+    );
     assert!(matches!(
         first.next().await,
         Err(Some((Refusal::Kicked, _)))
@@ -296,20 +300,32 @@ async fn names_bans_and_kicks() {
     );
     let evil = key();
     let hex = soulshale_relay::names::hex(ring::signature::KeyPair::public_key(&evil).as_ref());
-    assert!(admin::run(&r.relay, &format!("ban key {hex}")).starts_with("banned"));
+    assert!(
+        admin::run(&r.relay, &format!("ban key {hex}"))
+            .await
+            .starts_with("banned")
+    );
     assert!(matches!(
         connect(&r, &evil, "").await,
         Err(client::Error::Refused(Refusal::Banned, _))
     ));
-    assert!(admin::run(&r.relay, &format!("unban key {hex}")).starts_with("unbanned"));
+    assert!(
+        admin::run(&r.relay, &format!("unban key {hex}"))
+            .await
+            .starts_with("unbanned")
+    );
     assert!(connect(&r, &evil, "").await.is_ok());
-    assert!(admin::run(&r.relay, "status").contains("tunnels       2"));
+    assert!(
+        admin::run(&r.relay, "status")
+            .await
+            .contains("tunnels       2")
+    );
 }
 
 #[tokio::test]
 async fn registrations_per_address_are_limited() {
     let r = relay("").await;
-    admin::run(&r.relay, "set limits.ip.registrations-per-hour 2");
+    admin::run(&r.relay, "set limits.ip.registrations-per-hour 2").await;
     assert!(connect(&r, &key(), "").await.is_ok());
     assert!(connect(&r, &key(), "").await.is_ok());
     assert!(matches!(

@@ -39,6 +39,11 @@ pub fn acceptor(config: &Config) -> Result<(TlsAcceptor, String), String> {
         .with_single_cert(certs, key)
         .map_err(|e| format!("TLS certificate: {e}"))?;
     server.alpn_protocols = vec![crate::proto::ALPN.to_vec()];
+    if config.cluster.enabled {
+        server
+            .alpn_protocols
+            .push(crate::cluster::PEER_ALPN.to_vec());
+    }
     // Sessions are not resumed: a control connection lives long.
     server.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     server.send_tls13_tickets = 0;

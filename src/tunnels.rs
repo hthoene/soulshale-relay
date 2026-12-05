@@ -60,6 +60,7 @@ pub async fn serve(listener: TcpListener, relay: Arc<Relay>) {
             match tokio::time::timeout(timeout, socket.peek(&mut first)).await {
                 Ok(Ok(1)) if first[0] == 0x16 => control(socket, addr, relay, permit).await,
                 Ok(Ok(1)) if first[0] == proto::STREAM_MAGIC[0] => {
+                    drop(permit);
                     stream(socket, &relay, timeout).await;
                 }
                 _ => relay.metrics.drop(Why::TunnelAuth),
@@ -68,16 +69,31 @@ pub async fn serve(listener: TcpListener, relay: Arc<Relay>) {
     }
 }
 
-/// A player stream: magic and token, then it is handed to the waiting player.
+/// A player stream (magic and token, then it is handed to the waiting player) or a probe
+/// (answered with the relay's load).
 async fn stream(mut socket: TcpStream, relay: &Relay, timeout: Duration) {
-    let mut greeting = [0u8; 24];
-    let read = tokio::time::timeout(timeout, socket.read_exact(&mut greeting)).await;
-    if !matches!(read, Ok(Ok(_))) || greeting[..8] != proto::STREAM_MAGIC {
+    let mut magic = [0u8; 8];
+    let read = tokio::time::timeout(timeout, socket.read_exact(&mut magic)).await;
+    if !matches!(read, Ok(Ok(_))) {
         relay.metrics.drop(Why::TunnelAuth);
         return;
     }
+    if magic == proto::PROBE_MAGIC {
+        relay.metrics.probes.fetch_add(1, Ordering::Relaxed);
+        let answer = relay.probe().encode();
+        let _ = tokio::time::timeout(timeout, async {
+            let _ = socket.write_all(&answer).await;
+            let _ = socket.shutdown().await;
+        })
+        .await;
+        return;
+    }
     let mut token = [0u8; 16];
-    token.copy_from_slice(&greeting[8..]);
+    let read = tokio::time::timeout(timeout, socket.read_exact(&mut token)).await;
+    if !matches!(read, Ok(Ok(_))) || magic != proto::STREAM_MAGIC {
+        relay.metrics.drop(Why::TunnelAuth);
+        return;
+    }
     if !relay.opens.complete(&token, socket) {
         relay.metrics.drop(Why::BadToken);
     }
@@ -135,13 +151,25 @@ where
     UnparsedPublicKey::new(&ED25519, &key)
         .verify(&proto::auth_message(&nonce, &exporter), &sig)
         .map_err(|_| Some(refused(Refusal::Auth, "Authentication failed.")))?;
-    let name = choose_name(relay, &key, &name.trim().to_ascii_lowercase())?;
-    let bans = relay.bans();
-    if bans.key(&key) || bans.name(&name) || bans.ip(addr.ip()) {
-        return Err(Some(refused(
+    let banned = || {
+        Some(refused(
             Refusal::Banned,
             "This server may not use this relay.",
+        ))
+    };
+    if relay.bans().key(&key) || relay.bans().ip(addr.ip()) {
+        return Err(banned());
+    }
+    if !may_register(relay, addr, &key) {
+        relay.metrics.drop(Why::IpLimit);
+        return Err(Some(refused(
+            Refusal::RateLimited,
+            "Too many new servers from this address; try again in an hour.",
         )));
+    }
+    let name = name_for(relay, &key, &name.trim().to_ascii_lowercase()).await?;
+    if relay.bans().name(&name) {
+        return Err(banned());
     }
     Ok(Accepted {
         key,
@@ -150,49 +178,83 @@ where
     })
 }
 
-/// The name a server gets: its bound own name, a newly requested one or its default name.
-fn choose_name(relay: &Relay, key: &[u8; 32], requested: &str) -> Result<String, Option<RelayMsg>> {
+/// The name a server gets: the one it goes by, or a newly requested own name after the rules,
+/// the word lists and the check service; decided by the name registry.
+async fn name_for(
+    relay: &Relay,
+    key: &[u8; 32],
+    requested: &str,
+) -> Result<String, Option<RelayMsg>> {
     let config = relay.config();
-    let default = names::default_name(key);
-    let store = crate::limits::lock(&relay.names);
-    if requested.is_empty() {
-        return Ok(store.name_of(key).map_or(default, str::to_owned));
-    }
-    if requested == default {
-        return Ok(default);
-    }
-    let rules = names::NameRules {
-        custom: config.names.custom,
-        min_len: config.names.min_length,
-        max_len: config.names.max_length,
-        reserved: config.names.reserved.clone(),
-        blocked_words: config.names.blocked_words.clone(),
-    };
     let invalid = |why: &str| Some(refused(Refusal::NameInvalid, why));
-    match rules.check(requested) {
-        Ok(()) => {}
-        Err(NameError::Reserved) => {
-            return Err(invalid("This name is reserved; choose another one."));
+    let known = crate::limits::lock(&relay.names)
+        .name_of(key)
+        .map(str::to_owned);
+    let fresh = !requested.is_empty()
+        && known.as_deref() != Some(requested)
+        && !crate::words::looks_generated(requested);
+    if fresh {
+        let rules = names::NameRules {
+            custom: config.names.custom,
+            min_len: config.names.min_length,
+            max_len: config.names.max_length,
+            reserved: config.names.reserved.clone(),
+            blocked_words: config.names.blocked_words.clone(),
+        };
+        match rules.check(requested) {
+            Ok(()) => {}
+            Err(NameError::Off) => {
+                return Err(Some(refused(
+                    Refusal::NamesOff,
+                    "This relay gives every server a generated name; own names are off. Clear the name to use the generated one.",
+                )));
+            }
+            Err(NameError::Reserved) => {
+                return Err(invalid("This name is reserved; choose another one."));
+            }
+            Err(_) => {
+                return Err(invalid(&format!(
+                    "Names have {} to {} characters: a-z, 0-9 and - (not at the start or end).",
+                    config.names.min_length, config.names.max_length
+                )));
+            }
         }
-        Err(_) if !config.names.custom => {
+        if relay.filter().hit(requested).is_some() {
             return Err(invalid(
-                "This relay gives no own names; clear the name to use the default one.",
+                "This name is not allowed on this relay; choose another one.",
             ));
         }
-        Err(_) => {
-            return Err(invalid(&format!(
-                "Names have {} to {} characters: a-z, 0-9 and - (not at the start or end).",
-                config.names.min_length, config.names.max_length
-            )));
+        match relay.checker.allows(&config.names.check, requested).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(invalid(
+                    "This name is not allowed on this relay; choose another one.",
+                ));
+            }
+            Err(_) => {
+                return Err(Some(refused(
+                    Refusal::Unavailable,
+                    "The relay cannot check new names right now; the server tries again later.",
+                )));
+            }
         }
     }
-    match store.owner(requested) {
-        Some(owner) if &owner != key => Err(Some(refused(
-            Refusal::NameTaken,
-            "This name belongs to another server; choose another one.",
-        ))),
-        _ => Ok(requested.to_owned()),
-    }
+    crate::cluster::assign(relay, key, requested)
+        .await
+        .map_err(|e| match e {
+            NameError::Taken => Some(refused(
+                Refusal::NameTaken,
+                "This name belongs to another server; choose another one.",
+            )),
+            NameError::Revoked => {
+                invalid("The relay's operator withdrew this name; choose another one.")
+            }
+            NameError::Unavailable => Some(refused(
+                Refusal::Unavailable,
+                "The relay cannot reach its name registry; the server tries again later.",
+            )),
+            _ => invalid("This name is not allowed on this relay; choose another one."),
+        })
 }
 
 /// Whether the address may register this key now (new keys per address and hour).
@@ -248,6 +310,11 @@ async fn control(
             return;
         }
     };
+    if tls.get_ref().1.alpn_protocol() == Some(crate::cluster::PEER_ALPN) {
+        drop(permit);
+        crate::cluster::accept_peer(tls, addr, relay).await;
+        return;
+    }
     let mut exporter = [0u8; 32];
     let alpn_ok = tls.get_ref().1.alpn_protocol() == Some(proto::ALPN);
     if !alpn_ok
@@ -277,16 +344,6 @@ async fn control(
             }
         };
     let refuse = |code, text: &str| refused(code, text).encode();
-    if !may_register(&relay, addr, &accepted.key) {
-        relay.metrics.drop(Why::IpLimit);
-        let _ = tls
-            .write_all(&refuse(
-                Refusal::RateLimited,
-                "Too many new servers from this address; try again in an hour.",
-            ))
-            .await;
-        return;
-    }
     let replacing = relay
         .registry
         .get(&accepted.name)
@@ -316,21 +373,6 @@ async fn control(
             .await;
         return;
     };
-    if names::looks_default(&accepted.name) {
-        let mut store = crate::limits::lock(&relay.names);
-        store.touch(&accepted.key);
-    } else {
-        let claimed = crate::limits::lock(&relay.names).claim(&accepted.name, &accepted.key);
-        if claimed.is_err() {
-            let _ = tls
-                .write_all(&refuse(
-                    Refusal::NameTaken,
-                    "This name belongs to another server; choose another one.",
-                ))
-                .await;
-            return;
-        }
-    }
     let (tx, rx) = mpsc::channel(64);
     let tl = &config.limits.tunnel;
     let tunnel = Arc::new(Tunnel {
@@ -369,6 +411,7 @@ async fn control(
         relay.registry.remove(&tunnel.name, tunnel.id);
         return;
     }
+    crate::cluster::online(&relay, &tunnel.name, &tunnel.key);
     drop(permit);
     log::info!(
         "Tunnel {} online ({} players max)",
@@ -376,7 +419,9 @@ async fn control(
         tl.max_players
     );
     let why = session(tls, &tunnel, rx, &relay).await;
-    relay.registry.remove(&tunnel.name, tunnel.id);
+    if relay.registry.remove(&tunnel.name, tunnel.id) {
+        crate::cluster::offline(&relay, &tunnel.name);
+    }
     tunnel.close(why.unwrap_or(Refusal::Shutdown));
     log::info!("Tunnel {} offline", tunnel.name);
 }
@@ -453,7 +498,7 @@ fn close_text(why: Refusal) -> &'static str {
     match why {
         Refusal::Kicked => "The relay's operator closed this tunnel.",
         Refusal::Banned => "This server may not use this relay.",
-        Refusal::Replaced => "The same server connected again.",
+        Refusal::Replaced => "The same server connected again (here or to another relay).",
         _ => "The relay shuts down.",
     }
 }

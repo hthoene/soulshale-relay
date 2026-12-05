@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::bans::Bans;
+use crate::cluster::{NameOp, name_op};
 use crate::config::Config;
 use crate::proto::Refusal;
 use crate::relay::Relay;
@@ -17,16 +18,31 @@ tunnels                      tunnels online
 kick <name>                  close a tunnel (the server may come back)
 ban key|name|ip <value>      ban a key (hex), a name or an address/range and close what matches
 unban key|name|ip <value>    lift a ban
-release <name>               free an own name bound to a key
+release <name>               free a name (or lift a revocation): anyone may take it again
+revoke <name>                withdraw a name: nobody gets it; its server gets its generated name
+                             or is refused when it asks for this one again
+rename <name> <new>          give the server of <name> the name <new> (<name> is revoked)
+relays                       the relays of the cluster, their load and the name registry
 set <key> <value>            change a setting until restart, e.g. set capacity.mode manual,
                              set limits.tunnel.max-players 20 (listen, tls, domain: restart)
 reload                       re-read relay.toml, the bans and the certificate
 help                         this text";
 
 /// Runs one command line.
-pub fn run(relay: &Relay, line: &str) -> String {
+pub async fn run(relay: &Relay, line: &str) -> String {
     let words: Vec<&str> = line.split_whitespace().collect();
+    let lower = |w: &str| w.to_ascii_lowercase();
     match words.as_slice() {
+        ["release", name] => name_op(relay, NameOp::Release, &lower(name), "").await,
+        ["revoke", name] => name_op(relay, NameOp::Revoke, &lower(name), "").await,
+        ["rename", name, new] => name_op(relay, NameOp::Rename, &lower(name), &lower(new)).await,
+        ["relays"] => relays(relay),
+        _ => run_sync(relay, &words),
+    }
+}
+
+fn run_sync(relay: &Relay, words: &[&str]) -> String {
+    match words {
         ["status"] => status(relay),
         ["tunnels"] => tunnels(relay),
         ["kick", name] => match relay.registry.get(&name.to_ascii_lowercase()) {
@@ -38,13 +54,6 @@ pub fn run(relay: &Relay, line: &str) -> String {
         },
         ["ban", kind, value] => edit_bans(relay, kind, value, true),
         ["unban", kind, value] => edit_bans(relay, kind, value, false),
-        ["release", name] => {
-            if crate::limits::lock(&relay.names).release(&name.to_ascii_lowercase()) {
-                format!("released {name}")
-            } else {
-                format!("{name} is not bound")
-            }
-        }
         ["set", key, value] => set(relay, key, value),
         ["reload"] => relay.reload().unwrap_or_else(|e| format!("error: {e}")),
         ["help"] | [] => HELP.to_owned(),
@@ -114,6 +123,44 @@ fn status(relay: &Relay) -> String {
         "certificate   sha256 {}",
         crate::relay::read(&relay.tls).1
     );
+    s
+}
+
+fn relays(relay: &Relay) -> String {
+    let c = &relay.cluster;
+    if !c.enabled {
+        return "cluster off: this relay is its own name registry".into();
+    }
+    let mut s = format!(
+        "registry {}{}\n",
+        if c.registry {
+            "this relay".to_owned()
+        } else {
+            relay.config().cluster.registry.clone()
+        },
+        if c.connected() {
+            ""
+        } else {
+            " (not reachable)"
+        }
+    );
+    for p in c.relays() {
+        let _ = writeln!(
+            s,
+            "{:<16} load {:>3}%  {}  players {}  ipv4 {}  ipv6 {}  dns {}",
+            p.id,
+            p.load / 10,
+            if p.accepting {
+                "accepting"
+            } else {
+                "full     "
+            },
+            p.players_port,
+            p.ipv4.map_or("-".into(), |i| i.to_string()),
+            p.ipv6.map_or("-".into(), |i| i.to_string()),
+            if p.dns { "on" } else { "off" },
+        );
+    }
     s
 }
 
@@ -267,7 +314,7 @@ pub async fn serve(path: std::path::PathBuf, relay: Arc<Relay>) {
                 return;
             }
             log::info!("admin: {}", line.trim());
-            let answer = run(&relay, line.trim());
+            let answer = run(&relay, line.trim()).await;
             let _ = write.write_all(answer.as_bytes()).await;
             let _ = write.write_all(b"\n").await;
             let _ = write.shutdown().await;
