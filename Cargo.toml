@@ -15,7 +15,7 @@ log = { version = "0.4", features = ["std"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"] }
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync", "signal", "process"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging"] }
 toml = "1"
