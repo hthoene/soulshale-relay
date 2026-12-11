@@ -225,3 +225,6 @@ token-env = "SOULSHALE_RELAY_ROUTES_TOKEN"
 proxy-protocol = false
 # Seconds a login waits for a server that is starting or moving.
 hold-seconds = 25
+# UDP address of one voice chat port for every server with voice chat (e.g. "0.0.0.0:24454"):
+# datagrams go to the server the player joined, matched by address and player UUID. "" = off.
+voice = ""

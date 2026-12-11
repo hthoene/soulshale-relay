@@ -27,6 +27,7 @@ pub mod relay;
 pub mod routes;
 pub mod tls;
 pub mod tunnels;
+pub mod voice;
 pub mod words;
 
 use std::net::SocketAddr;
@@ -50,6 +51,8 @@ pub struct Running {
     pub dashboard: Option<SocketAddr>,
     /// DNS responder, if on.
     pub dns: Option<SocketAddr>,
+    /// Voice chat port of the routes, if on.
+    pub voice: Option<SocketAddr>,
 }
 
 /// Binds the ports and starts serving on the current Tokio runtime.
@@ -77,6 +80,7 @@ pub async fn start(
         Some(bind(addr).await?)
     };
     let dns = dns::bind(&relay).await?;
+    let voice = voice::bind(&relay).await?;
     let dashboard = if config.dashboard.enabled {
         Some(bind(config.dashboard.listen).await?)
     } else {
@@ -85,6 +89,7 @@ pub async fn start(
     let running = Running {
         dashboard: dashboard.as_ref().and_then(|d| d.local_addr().ok()),
         dns: dns.as_ref().and_then(|d| d.local_addr().ok()),
+        voice: voice.as_ref().and_then(|v| v.local_addr().ok()),
         players: players.local_addr().map_err(|e| e.to_string())?,
         tunnels: tunnels.local_addr().map_err(|e| e.to_string())?,
         metrics: metrics.as_ref().and_then(|m| m.local_addr().ok()),
@@ -112,6 +117,9 @@ pub async fn start(
     }
     if config.routes.enabled {
         tokio::spawn(routes::run(Arc::clone(&relay)));
+    }
+    if let Some(v) = voice {
+        tokio::spawn(voice::serve(v, Arc::clone(&relay)));
     }
     tokio::spawn(relay::maintenance(Arc::clone(&relay)));
     let totals = relay.totals();
