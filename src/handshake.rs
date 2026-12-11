@@ -47,7 +47,7 @@ fn varint(buf: &[u8], max_bytes: usize) -> Result<Option<(i32, usize)>, &'static
     for (i, &byte) in buf.iter().enumerate().take(max_bytes) {
         value |= u32::from(byte & 0x7f) << (7 * i);
         if byte & 0x80 == 0 {
-            return Ok(Some((value as i32, i + 1)));
+            return Ok(Some((value.cast_signed(), i + 1)));
         }
     }
     if buf.len() >= max_bytes {
@@ -150,7 +150,7 @@ pub fn route(host: &str, domain: &str) -> Option<String> {
 
 /// Appends a VarInt.
 pub fn write_varint(out: &mut Vec<u8>, value: i32) {
-    let mut v = value as u32;
+    let mut v = value.cast_unsigned();
     loop {
         let byte = (v & 0x7f) as u8;
         v >>= 7;
@@ -162,14 +162,20 @@ pub fn write_varint(out: &mut Vec<u8>, value: i32) {
     }
 }
 
+/// Appends a length as a VarInt. Lengths beyond `i32::MAX` cannot be framed; they are capped
+/// (the packets the relay writes are far shorter).
+pub fn write_len(out: &mut Vec<u8>, len: usize) {
+    write_varint(out, i32::try_from(len).unwrap_or(i32::MAX));
+}
+
 /// A complete packet frame: length, id 0 and a string (a status response or a login
 /// disconnect).
 pub fn string_packet(text: &str) -> Vec<u8> {
     let mut body = vec![0];
-    write_varint(&mut body, text.len() as i32);
+    write_len(&mut body, text.len());
     body.extend_from_slice(text.as_bytes());
     let mut frame = Vec::with_capacity(body.len() + 3);
-    write_varint(&mut frame, body.len() as i32);
+    write_len(&mut frame, body.len());
     frame.extend_from_slice(&body);
     frame
 }
@@ -197,12 +203,12 @@ mod tests {
     pub(crate) fn frame(protocol: i32, host: &str, port: u16, intent: i32) -> Vec<u8> {
         let mut body = vec![0];
         write_varint(&mut body, protocol);
-        write_varint(&mut body, host.len() as i32);
+        write_len(&mut body, host.len());
         body.extend_from_slice(host.as_bytes());
         body.extend_from_slice(&port.to_be_bytes());
         write_varint(&mut body, intent);
         let mut out = Vec::new();
-        write_varint(&mut out, body.len() as i32);
+        write_len(&mut out, body.len());
         out.extend_from_slice(&body);
         out
     }

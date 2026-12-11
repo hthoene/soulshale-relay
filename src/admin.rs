@@ -65,7 +65,7 @@ fn status(relay: &Relay) -> String {
     let c = relay.config();
     let t = relay.totals();
     let l = &relay.load;
-    let (k, n, i) = relay.bans().counts();
+    let (keys, names, ranges) = relay.bans().counts();
     let mut s = String::new();
     let mbit = |b: u64| {
         if b == 0 {
@@ -117,7 +117,10 @@ fn status(relay: &Relay) -> String {
         "names bound   {}",
         crate::limits::lock(&relay.names).len()
     );
-    let _ = writeln!(s, "bans          {k} keys, {n} names, {i} ranges");
+    let _ = writeln!(
+        s,
+        "bans          {keys} keys, {names} names, {ranges} ranges"
+    );
     let _ = write!(
         s,
         "certificate   sha256 {}",

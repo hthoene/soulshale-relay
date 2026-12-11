@@ -2,6 +2,7 @@
 //! panel: one request per connection, plain or TLS (web PKI), the answer read to its end (at
 //! most 256 KiB, or the limit the caller gives).
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -60,12 +61,14 @@ fn client_config() -> Arc<ClientConfig> {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let mut config = ClientConfig::builder_with_provider(crate::tls::provider())
         .with_safe_default_protocol_versions()
-        .map(|b| b.with_root_certificates(roots).with_no_client_auth())
-        .unwrap_or_else(|_| {
-            ClientConfig::builder()
-                .with_root_certificates(rustls::RootCertStore::empty())
-                .with_no_client_auth()
-        });
+        .map_or_else(
+            |_| {
+                ClientConfig::builder()
+                    .with_root_certificates(rustls::RootCertStore::empty())
+                    .with_no_client_auth()
+            },
+            |b| b.with_root_certificates(roots).with_no_client_auth(),
+        );
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Arc::new(config)
 }
@@ -107,7 +110,7 @@ async fn request(
         body.len()
     );
     if let Some(token) = bearer {
-        request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        let _ = write!(request, "Authorization: Bearer {token}\r\n");
     }
     request.push_str("\r\n");
     request.push_str(body);

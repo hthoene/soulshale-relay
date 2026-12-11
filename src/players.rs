@@ -167,18 +167,17 @@ async fn player(
     permit: tokio::sync::OwnedSemaphorePermit,
 ) {
     let forwarded = guard.is_none();
-    let _ip = match guard {
-        Some(g) => g,
-        None => {
-            let Some(player) = read_proxy(&mut socket, &relay).await else {
-                relay.metrics.drop(Why::BadHandshake);
-                return;
-            };
-            addr = player;
-            relay.metrics.forwarded_in.fetch_add(1, Ordering::Relaxed);
-            let Some(g) = admit(&relay, addr) else { return };
-            g
-        }
+    let _ip = if let Some(g) = guard {
+        g
+    } else {
+        let Some(player) = read_proxy(&mut socket, &relay).await else {
+            relay.metrics.drop(Why::BadHandshake);
+            return;
+        };
+        addr = player;
+        relay.metrics.forwarded_in.fetch_add(1, Ordering::Relaxed);
+        let Some(g) = admit(&relay, addr) else { return };
+        g
     };
     let Some((head, protocol, intent, name)) = read_handshake(&mut socket, &relay).await else {
         return;

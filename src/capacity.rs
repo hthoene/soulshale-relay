@@ -173,6 +173,10 @@ fn cpu_sample() -> Option<CpuSample> {
 }
 
 /// Memory in use as a share of what the process may use (cgroup first).
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a share: rounding byte counts above 2^52 changes nothing that matters"
+)]
 fn memory_use() -> Option<f64> {
     if let (Some(limit), Some(current)) = (
         cgroup_memory_limit(),
@@ -217,7 +221,13 @@ impl Load {
             *last = now;
         }
         if let Some(m) = memory_use() {
-            self.memory.store((m * 1000.0) as u64, Ordering::Relaxed);
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a share in per mille; the cast saturates (negative or NaN become 0)"
+            )]
+            let per_mille = (m * 1000.0) as u64;
+            self.memory.store(per_mille, Ordering::Relaxed);
         }
         self.throughput.store(throughput, Ordering::Relaxed);
         if c.mode != Mode::Auto {
