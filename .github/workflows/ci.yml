@@ -22,6 +22,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Format
         run: cargo fmt --all --check
+      # Clean code: every Rust file at most 1500 lines.
+      - name: File lengths
+        run: scripts/check-file-lengths.sh
+      # Clean code: the lints of Cargo.toml and clippy.toml (pedantic, no crash points, functions
+      # at most 150 lines); any warning fails.
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Tests

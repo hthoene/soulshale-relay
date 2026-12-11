@@ -301,7 +301,7 @@ impl PeerMsg {
                 b.extend_from_slice(&v.to_be_bytes());
             }
         }
-        framed(b)
+        framed(&b)
     }
 
     /// Decodes a frame body.
@@ -629,14 +629,14 @@ fn name_op_here(relay: &Relay, op: NameOp, name: &str, new: &str) -> String {
             format!("revoked {name}: nobody gets it until `release {name}`")
         }
         NameOp::Rename => {
-            if !crate::names::valid_chars(new) {
-                format!("{new} is not a valid name")
-            } else {
+            if crate::names::valid_chars(new) {
                 match store.rename(name, new) {
                     Ok(_) => format!("renamed {name} to {new} ({name} is revoked)"),
                     Err(NameError::Invalid) => format!("{name} is not bound to a server"),
                     Err(_) => format!("{new} is taken"),
                 }
+            } else {
+                format!("{new} is not a valid name")
             }
         }
     };
@@ -1116,16 +1116,18 @@ fn peer_client_config() -> Arc<rustls::ClientConfig> {
     let provider = crate::tls::provider();
     let mut config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
-        .map(|b| {
-            b.dangerous()
-                .with_custom_certificate_verifier(Arc::new(AnyCert(provider)))
-                .with_no_client_auth()
-        })
-        .unwrap_or_else(|_| {
-            rustls::ClientConfig::builder()
-                .with_root_certificates(rustls::RootCertStore::empty())
-                .with_no_client_auth()
-        });
+        .map_or_else(
+            |_| {
+                rustls::ClientConfig::builder()
+                    .with_root_certificates(rustls::RootCertStore::empty())
+                    .with_no_client_auth()
+            },
+            |b| {
+                b.dangerous()
+                    .with_custom_certificate_verifier(Arc::new(AnyCert(provider)))
+                    .with_no_client_auth()
+            },
+        );
     config.alpn_protocols = vec![PEER_ALPN.to_vec()];
     Arc::new(config)
 }

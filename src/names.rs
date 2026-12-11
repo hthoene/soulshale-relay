@@ -4,6 +4,7 @@
 //! or the cluster's registry) decides; the others keep a copy.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -418,12 +419,13 @@ impl NameStore {
         let mut names: Vec<_> = self.by_name.iter().collect();
         names.sort_by(|a, b| a.0.cmp(b.0));
         for (name, c) in names {
-            text.push_str(&format!(
-                "{name}\t{}\t{}\t{}\n",
+            let _ = writeln!(
+                text,
+                "{name}\t{}\t{}\t{}",
                 hex(&c.key),
                 c.last_seen,
                 char::from(c.kind.letter())
-            ));
+            );
         }
         if let Err(e) = write_atomic(path, text.as_bytes()) {
             log::error!("Could not save {}: {e}", path.display());

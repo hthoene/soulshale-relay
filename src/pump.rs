@@ -25,12 +25,17 @@ struct Way<'a> {
     write_timeout: Duration,
 }
 
+/// Milliseconds of `d`, saturating (a u64 of milliseconds spans 584 million years).
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
 impl Way<'_> {
     fn moved(&self, n: u64) {
         self.tunnel_bytes.fetch_add(n, Ordering::Relaxed);
         self.relay_bytes.fetch_add(n, Ordering::Relaxed);
         self.activity
-            .store(self.start.elapsed().as_millis() as u64, Ordering::Relaxed);
+            .store(millis(self.start.elapsed()), Ordering::Relaxed);
     }
 }
 
@@ -119,7 +124,7 @@ mod imp {
                 std::ptr::null_mut(),
                 to,
                 std::ptr::null_mut(),
-                len as usize,
+                usize::try_from(len).unwrap_or(usize::MAX),
                 libc::SPLICE_F_MOVE | libc::SPLICE_F_NONBLOCK,
             )
         };

@@ -117,12 +117,12 @@ fn login(name: &str) -> Vec<u8> {
     let host = format!("{name}.{DOMAIN}");
     let mut body = vec![0];
     handshake::write_varint(&mut body, 770);
-    handshake::write_varint(&mut body, host.len() as i32);
+    handshake::write_len(&mut body, host.len());
     body.extend_from_slice(host.as_bytes());
     body.extend_from_slice(&25565u16.to_be_bytes());
     handshake::write_varint(&mut body, 2);
     let mut frame = Vec::new();
-    handshake::write_varint(&mut frame, body.len() as i32);
+    handshake::write_len(&mut frame, body.len());
     frame.extend_from_slice(&body);
     frame
 }

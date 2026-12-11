@@ -3,7 +3,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ring::rand::SecureRandom;
@@ -303,12 +303,9 @@ async fn control(
     let config = relay.config();
     let timeout = Duration::from_secs(config.timeouts.tunnel_handshake);
     let acceptor = crate::relay::read(&relay.tls).0;
-    let mut tls = match tokio::time::timeout(timeout, acceptor.accept(socket)).await {
-        Ok(Ok(tls)) => tls,
-        _ => {
-            relay.metrics.drop(Why::TunnelAuth);
-            return;
-        }
+    let Ok(Ok(mut tls)) = tokio::time::timeout(timeout, acceptor.accept(socket)).await else {
+        relay.metrics.drop(Why::TunnelAuth);
+        return;
     };
     if tls.get_ref().1.alpn_protocol() == Some(crate::cluster::PEER_ALPN) {
         drop(permit);
@@ -382,8 +379,8 @@ async fn control(
         addr,
         software: accepted.software,
         since: Instant::now(),
-        players: Default::default(),
-        pending: Default::default(),
+        players: AtomicU32::default(),
+        pending: AtomicU32::default(),
         tx,
         closed: watch::channel(None).0,
         conns: std::sync::Mutex::new(TokenBucket::new(
@@ -392,10 +389,10 @@ async fn control(
         )),
         down: crate::limits::Bandwidth::new(tl.bandwidth_down_kbit.saturating_mul(125)),
         up: crate::limits::Bandwidth::new(tl.bandwidth_up_kbit.saturating_mul(125)),
-        bytes_down: Default::default(),
-        bytes_up: Default::default(),
-        last_bytes: Default::default(),
-        status: Default::default(),
+        bytes_down: AtomicU64::default(),
+        bytes_up: AtomicU64::default(),
+        last_bytes: AtomicU64::default(),
+        status: std::sync::Mutex::default(),
         _ip: ip_guard,
     });
     if let Some(old) = relay.registry.insert(Arc::clone(&tunnel)) {

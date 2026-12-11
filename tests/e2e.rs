@@ -69,11 +69,11 @@ fn serve(mut session: Session) -> (Arc<AtomicUsize>, tokio::sync::mpsc::Receiver
                 let mut buf = vec![0u8; 2048];
                 let mut n = 0;
                 loop {
-                    let k = s.read(&mut buf[n..]).await.unwrap();
-                    if k == 0 {
+                    let read = s.read(&mut buf[n..]).await.unwrap();
+                    if read == 0 {
                         return;
                     }
-                    n += k;
+                    n += read;
                     if let Parse::Done(h, used) = handshake::parse(&buf[..n]) {
                         if h.intent == handshake::Intent::Status {
                             count.fetch_add(1, Ordering::Relaxed);
@@ -100,12 +100,12 @@ fn serve(mut session: Session) -> (Arc<AtomicUsize>, tokio::sync::mpsc::Receiver
 fn hs(host: &str, intent: i32) -> Vec<u8> {
     let mut body = vec![0];
     handshake::write_varint(&mut body, 775);
-    handshake::write_varint(&mut body, host.len() as i32);
+    handshake::write_len(&mut body, host.len());
     body.extend_from_slice(host.as_bytes());
     body.extend_from_slice(&25565u16.to_be_bytes());
     handshake::write_varint(&mut body, intent);
     let mut out = Vec::new();
-    handshake::write_varint(&mut out, body.len() as i32);
+    handshake::write_len(&mut out, body.len());
     out.extend_from_slice(&body);
     out
 }
@@ -167,9 +167,9 @@ async fn pings_are_answered_from_the_cache() {
         assert_eq!(got, answer);
         let ping = [9, 1, 1, 2, 3, 4, 5, 6, 7, 8];
         p.write_all(&ping).await.unwrap();
-        let mut pong = [0u8; 10];
-        p.read_exact(&mut pong).await.unwrap();
-        assert_eq!(pong, ping);
+        let mut echo = [0u8; 10];
+        p.read_exact(&mut echo).await.unwrap();
+        assert_eq!(echo, ping);
     }
     assert_eq!(statuses.load(Ordering::Relaxed), 1);
 }
@@ -210,11 +210,11 @@ async fn handshake_floods_are_cut_off_before_they_cost() {
     // Over the cap: closed at once.
     let mut extra = TcpStream::connect(r.players).await.unwrap();
     let started = std::time::Instant::now();
-    assert!(read_all(&mut extra).await.is_empty());
+    assert_eq!(read_all(&mut extra).await, Vec::<u8>::new());
     assert!(started.elapsed() < Duration::from_millis(500));
     // The silent ones are closed after the handshake timeout.
     for mut s in idle {
-        assert!(read_all(&mut s).await.is_empty());
+        assert_eq!(read_all(&mut s).await, Vec::<u8>::new());
     }
     let dropped: u64 = r.relay.metrics.drops().map(|(_, v)| v).sum();
     assert!(dropped >= 6, "{dropped}");
@@ -230,7 +230,7 @@ async fn per_address_limits() {
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     let mut third = TcpStream::connect(r.players).await.unwrap();
-    assert!(read_all(&mut third).await.is_empty());
+    assert_eq!(read_all(&mut third).await, Vec::<u8>::new());
 }
 
 #[tokio::test]
@@ -344,7 +344,7 @@ async fn the_tunnel_port_wants_tls_or_a_known_token() {
     ] {
         let mut s = TcpStream::connect(r.tunnels).await.unwrap();
         s.write_all(&junk).await.unwrap();
-        assert!(read_all(&mut s).await.is_empty());
+        assert_eq!(read_all(&mut s).await, Vec::<u8>::new());
     }
     // Wrong certificate pin.
     let wrong = client::connect(

@@ -52,6 +52,12 @@ impl TokenBucket {
     }
 
     /// Takes up to `want` tokens; `Err` holds how long to wait for the first one.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "tokens lie in 1..=burst here, so the floor fits a u64; byte counts stay far below 2^52"
+    )]
     pub fn take_upto(&mut self, want: u64, now: Instant) -> Result<u64, Duration> {
         if self.rate <= 0.0 {
             return Ok(want);
@@ -68,6 +74,10 @@ impl TokenBucket {
     }
 
     /// Returns unused tokens.
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "byte counts stay far below 2^52, where f64 is exact"
+    )]
     pub fn give_back(&mut self, n: u64) {
         if self.rate > 0.0 {
             self.tokens = (self.tokens + n as f64).min(self.burst);
@@ -140,7 +150,7 @@ impl IpNet {
     pub fn contains(&self, ip: IpAddr) -> bool {
         let ip = match ip {
             IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
-            v4 => v4,
+            v4 @ IpAddr::V4(_) => v4,
         };
         match (self.addr, ip) {
             (IpAddr::V4(net), IpAddr::V4(ip)) => {
@@ -188,7 +198,7 @@ impl<T> IpTable<T> {
     }
 
     fn shard(&self, key: IpKey) -> &Mutex<HashMap<IpKey, T>> {
-        let i = (self.hasher.hash_one(key) as usize) % SHARDS;
+        let i = usize::try_from(self.hasher.hash_one(key) % SHARDS as u64).unwrap_or(0);
         &self.shards[i]
     }
 
@@ -292,6 +302,10 @@ pub struct Bandwidth {
     bucket: Mutex<TokenBucket>,
 }
 
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "rates in bytes per second stay far below 2^52, where f64 is exact"
+)]
 impl Bandwidth {
     /// A bucket of `rate` bytes per second with a quarter second of burst.
     pub fn new(rate: u64) -> Self {
@@ -316,6 +330,10 @@ impl Bandwidth {
     }
 }
 
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "rates in bytes per second stay far below 2^52, where f64 is exact"
+)]
 fn burst_of(rate: u64) -> f64 {
     (rate as f64 / 4.0).max(64.0 * 1024.0)
 }
@@ -325,15 +343,15 @@ fn burst_of(rate: u64) -> f64 {
 pub async fn grant(tunnel: &Bandwidth, global: &Bandwidth, want: u64) -> u64 {
     loop {
         match tunnel.take(want) {
-            Err(wait) => tokio::time::sleep(wait).await,
+            Err(delay) => tokio::time::sleep(delay).await,
             Ok(got) => match global.take(got) {
                 Ok(both) => {
                     tunnel.give_back(got - both);
                     return both;
                 }
-                Err(wait) => {
+                Err(delay) => {
                     tunnel.give_back(got);
-                    tokio::time::sleep(wait).await;
+                    tokio::time::sleep(delay).await;
                 }
             },
         }

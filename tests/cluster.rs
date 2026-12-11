@@ -90,12 +90,12 @@ fn serve(mut session: Session) -> tokio::sync::mpsc::Receiver<SocketAddr> {
 fn hs(host: &str, intent: i32) -> Vec<u8> {
     let mut body = vec![0];
     handshake::write_varint(&mut body, 775);
-    handshake::write_varint(&mut body, host.len() as i32);
+    handshake::write_len(&mut body, host.len());
     body.extend_from_slice(host.as_bytes());
     body.extend_from_slice(&25565u16.to_be_bytes());
     handshake::write_varint(&mut body, intent);
     let mut out = Vec::new();
-    handshake::write_varint(&mut out, body.len() as i32);
+    handshake::write_len(&mut out, body.len());
     out.extend_from_slice(&body);
     out
 }

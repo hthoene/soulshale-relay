@@ -35,8 +35,17 @@ missing_debug_implementations = "warn"
 
 [lints.clippy]
 undocumented_unsafe_blocks = "warn"
+# Crash points: the relay must keep running (tests are exempt, see clippy.toml).
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 todo = "warn"
+unimplemented = "warn"
+# Every `allow` names its reason.
 allow_attributes_without_reason = "warn"
+# Pedantic, curated: the few lints below are off because they are noise for this code base.
+pedantic = { level = "warn", priority = -1 }
+# `#[must_use]` on every pure function adds clutter without catching real mistakes.
+must_use_candidate = "allow"
+# The crate documents its errors where it matters, not on every function.
+missing_errors_doc = "allow"

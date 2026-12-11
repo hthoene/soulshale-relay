@@ -77,27 +77,27 @@ fn rss(pid: Option<u32>) -> String {
 fn hs(host: &str) -> Vec<u8> {
     let mut body = vec![0];
     handshake::write_varint(&mut body, 775);
-    handshake::write_varint(&mut body, host.len() as i32);
+    handshake::write_len(&mut body, host.len());
     body.extend_from_slice(host.as_bytes());
     body.extend_from_slice(&25565u16.to_be_bytes());
     handshake::write_varint(&mut body, 2);
     let mut out = Vec::new();
-    handshake::write_varint(&mut out, body.len() as i32);
+    handshake::write_len(&mut out, body.len());
     out.extend_from_slice(&body);
     out
 }
 
 #[tokio::main]
 async fn main() {
-    let a = args();
-    println!("relay RSS at start: {}", rss(a.pid));
+    let opts = args();
+    println!("relay RSS at start: {}", rss(opts.pid));
     let key = Ed25519KeyPair::from_pkcs8(&client::generate_key().unwrap()).unwrap();
     let mut session = client::connect(
-        a.tunnels,
-        &a.domain,
+        opts.tunnels,
+        &opts.domain,
         &key,
         "",
-        &Verify::Fingerprint(a.fingerprint.clone()),
+        &Verify::Fingerprint(opts.fingerprint.clone()),
     )
     .await
     .expect("tunnel");
@@ -116,13 +116,13 @@ async fn main() {
         }
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
-    println!("relay RSS with one tunnel: {}", rss(a.pid));
+    println!("relay RSS with one tunnel: {}", rss(opts.pid));
 
     let first = hs(&host);
-    let mut idle = Vec::with_capacity(a.idle);
+    let mut idle = Vec::with_capacity(opts.idle);
     let started = Instant::now();
-    for _ in 0..a.idle {
-        let mut p = TcpStream::connect(a.players).await.unwrap();
+    for _ in 0..opts.idle {
+        let mut p = TcpStream::connect(opts.players).await.unwrap();
         p.write_all(&first).await.unwrap();
         let mut back = vec![0u8; first.len()];
         p.read_exact(&mut back).await.unwrap();
@@ -130,18 +130,22 @@ async fn main() {
     }
     println!(
         "{} players joined and echoed in {:.2} s",
-        a.idle,
+        opts.idle,
         started.elapsed().as_secs_f64()
     );
     tokio::time::sleep(Duration::from_secs(1)).await;
-    println!("relay RSS with {} idle players: {}", a.idle, rss(a.pid));
+    println!(
+        "relay RSS with {} idle players: {}",
+        opts.idle,
+        rss(opts.pid)
+    );
 
-    let bytes = a.mib << 20;
+    let bytes = opts.mib << 20;
     let started = Instant::now();
     let mut tasks = Vec::new();
-    for _ in 0..a.streams {
+    for _ in 0..opts.streams {
         let first = first.clone();
-        let players = a.players;
+        let players = opts.players;
         tasks.push(tokio::spawn(async move {
             let mut p = TcpStream::connect(players).await.unwrap();
             p.write_all(&first).await.unwrap();
@@ -171,21 +175,25 @@ async fn main() {
     let mut peak = String::new();
     while !tasks.iter().all(tokio::task::JoinHandle::is_finished) {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        peak = rss(a.pid);
+        peak = rss(opts.pid);
     }
     for t in tasks {
         t.await.unwrap();
     }
     let secs = started.elapsed().as_secs_f64();
-    let total = (bytes * a.streams) as f64;
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a throughput figure for display; exact below 2^52 bytes"
+    )]
+    let total = (bytes * opts.streams) as f64;
     println!(
         "{} streams echoed {} MiB each through the relay in {secs:.2} s: {:.0} MiB/s per direction, {:.2} Gbit/s through the relay (both directions); RSS during transfer {peak}",
-        a.streams,
-        a.mib,
-        total / secs / 1048576.0,
+        opts.streams,
+        opts.mib,
+        total / secs / 1_048_576.0,
         total * 2.0 * 8.0 / secs / 1e9
     );
     tokio::time::sleep(Duration::from_secs(1)).await;
-    println!("relay RSS after: {}", rss(a.pid));
+    println!("relay RSS after: {}", rss(opts.pid));
     drop(idle);
 }

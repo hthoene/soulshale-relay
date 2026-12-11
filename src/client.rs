@@ -207,12 +207,9 @@ pub async fn connect(
     tokio::spawn(async move {
         let mut buf = Vec::new();
         loop {
-            let msg = match next(&mut tls, &mut buf).await {
-                Ok(m) => m,
-                Err(_) => {
-                    let _ = tx.send(Err(None)).await;
-                    return;
-                }
+            let Ok(msg) = next(&mut tls, &mut buf).await else {
+                let _ = tx.send(Err(None)).await;
+                return;
             };
             match msg {
                 RelayMsg::Open(token) => {

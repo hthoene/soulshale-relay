@@ -43,7 +43,7 @@ impl Probe {
         b.push(u8::from(self.accepting));
         put_str(&mut b, &self.id);
         put_str(&mut b, &self.tls_name);
-        framed(b)
+        framed(&b)
     }
 
     /// Decodes an answer body (without the length prefix).
@@ -180,7 +180,7 @@ pub enum RelayMsg {
 
 pub(crate) fn put_str(out: &mut Vec<u8>, s: &str) {
     let s = s.get(..s.len().min(255)).unwrap_or_default();
-    out.push(s.len() as u8);
+    out.push(u8::try_from(s.len()).unwrap_or(u8::MAX));
     out.extend_from_slice(s.as_bytes());
 }
 
@@ -208,10 +208,12 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub(crate) fn framed(body: Vec<u8>) -> Vec<u8> {
+/// A frame: the body behind its length (u16). Bodies are built from short fields, far below
+/// 64 KiB; a longer one would get a capped length.
+pub(crate) fn framed(body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len() + 2);
-    out.extend_from_slice(&(body.len() as u16).to_be_bytes());
-    out.extend_from_slice(&body);
+    out.extend_from_slice(&u16::try_from(body.len()).unwrap_or(u16::MAX).to_be_bytes());
+    out.extend_from_slice(body);
     out
 }
 
@@ -245,7 +247,7 @@ impl ServerMsg {
                 b.extend_from_slice(&v.to_be_bytes());
             }
         }
-        framed(b)
+        framed(&b)
     }
 
     /// Decodes a frame body (without the length prefix).
@@ -305,7 +307,7 @@ impl RelayMsg {
                 b.extend_from_slice(&v.to_be_bytes());
             }
         }
-        framed(b)
+        framed(&b)
     }
 
     /// Decodes a frame body (without the length prefix).
@@ -358,23 +360,20 @@ pub fn proxy_v2(src: SocketAddr, dst: SocketAddr) -> Vec<u8> {
         IpAddr::V4(v4) => Some(v4),
         IpAddr::V6(v6) => v6.to_ipv4_mapped(),
     };
-    match (v4(src.ip()), v4(dst.ip())) {
-        (Some(s), Some(d)) => {
-            h.push(0x11);
-            h.extend_from_slice(&12u16.to_be_bytes());
-            h.extend_from_slice(&s.octets());
-            h.extend_from_slice(&d.octets());
-        }
-        _ => {
-            let v6 = |ip: IpAddr| match ip {
-                IpAddr::V4(v4) => v4.to_ipv6_mapped(),
-                IpAddr::V6(v6) => v6,
-            };
-            h.push(0x21);
-            h.extend_from_slice(&36u16.to_be_bytes());
-            h.extend_from_slice(&v6(src.ip()).octets());
-            h.extend_from_slice(&v6(dst.ip()).octets());
-        }
+    if let (Some(s), Some(d)) = (v4(src.ip()), v4(dst.ip())) {
+        h.push(0x11);
+        h.extend_from_slice(&12u16.to_be_bytes());
+        h.extend_from_slice(&s.octets());
+        h.extend_from_slice(&d.octets());
+    } else {
+        let v6 = |ip: IpAddr| match ip {
+            IpAddr::V4(v4) => v4.to_ipv6_mapped(),
+            IpAddr::V6(v6) => v6,
+        };
+        h.push(0x21);
+        h.extend_from_slice(&36u16.to_be_bytes());
+        h.extend_from_slice(&v6(src.ip()).octets());
+        h.extend_from_slice(&v6(dst.ip()).octets());
     }
     h.extend_from_slice(&src.port().to_be_bytes());
     h.extend_from_slice(&dst.port().to_be_bytes());

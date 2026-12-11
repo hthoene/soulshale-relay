@@ -2,6 +2,7 @@
 //! maintenance loop.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -74,7 +75,7 @@ pub struct Tunnel {
     /// Status answers by protocol version: when fetched and the frame.
     pub status: Mutex<Vec<StatusEntry>>,
     /// Counts the tunnel for its address.
-    pub _ip: IpGuard,
+    pub(crate) _ip: IpGuard,
 }
 
 impl Tunnel {
@@ -456,7 +457,7 @@ impl Relay {
         write(&self.tls, Tls(acceptor, fp));
         let config = self.config();
         let filter = NameFilter::load(&config.names.lists, &config.names.lists_dir)?;
-        notes.push_str(&format!("name lists: {} entries\n", filter.len()));
+        let _ = writeln!(notes, "name lists: {} entries", filter.len());
         write(&self.filter, Arc::new(filter));
         self.checker.clear();
         self.reload_bans()?;
