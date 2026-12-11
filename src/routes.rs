@@ -1,8 +1,8 @@
 //! Servers of a hosting panel (`[routes]`): the relay keeps the panel's route table (long
 //! polling) and forwards players of its names straight to the server's address. A login to a
-//! server that is starting or moving waits until it is up (at most `hold-seconds`); stopped and
-//! suspended servers answer with a message. Every 30 seconds the relay reports its numbers to
-//! the panel.
+//! server that is starting or moving waits until it is up (at most `hold-seconds`); stopped,
+//! suspended and full servers answer with a message. Every 30 seconds the relay reports its
+//! numbers to the panel.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
@@ -39,6 +39,8 @@ pub enum State {
     Stopped,
     /// Suspended.
     Suspended,
+    /// Out of disk space: no new players until its owner frees some.
+    Full,
     /// A state of a newer panel.
     #[serde(other)]
     Unknown,
@@ -231,6 +233,9 @@ pub async fn player(mut socket: TcpStream, addr: SocketAddr, relay: &Arc<Relay>,
         State::Up | State::Asleep => None,
         State::Starting | State::Moving => Some("The server is starting; try again in a moment."),
         State::Stopped => Some("This server is stopped. Its owner can start it in the panel."),
+        State::Full => Some(
+            "This server has used up its storage, so nobody new can join. Its owner can free space in the panel.",
+        ),
         State::Suspended | State::Unknown => Some("There is no server with this name."),
     };
     if let Some(text) = message {
