@@ -33,6 +33,9 @@ const HEADER: usize = 17;
 const MAX_DATAGRAM: usize = 4096;
 /// A session without a datagram from its client this long is closed.
 const IDLE: Duration = Duration::from_secs(30);
+/// A player's session moves to a new client address only after the old one was silent this
+/// long (a packet from another port of the same address cannot take a live session over).
+const TAKEOVER: Duration = Duration::from_secs(5);
 /// How often idle sessions and rate limits are cleaned up.
 const SWEEP: Duration = Duration::from_secs(10);
 /// Datagrams per second and address (a speaking player sends about 50).
@@ -233,6 +236,16 @@ struct Sessions {
 }
 
 impl Sessions {
+    /// Whether `player` has a session of the same `login` at another address that sent within
+    /// [`TAKEOVER`]: a new address of the player waits until that one is silent.
+    fn held_elsewhere(&self, player: Player, login: u64, from: SocketAddr, now: Instant) -> bool {
+        self.by_player
+            .get(&player)
+            .filter(|addr| **addr != from)
+            .and_then(|addr| self.by_addr.get(addr))
+            .is_some_and(|s| s.login == login && now.saturating_duration_since(s.last) < TAKEOVER)
+    }
+
     /// Adds a session; it replaces the one at the same address and the player's earlier one.
     fn insert(&mut self, addr: SocketAddr, session: Session) {
         self.remove(addr);
@@ -322,6 +335,9 @@ impl Port {
             return false;
         }
         if !current {
+            if self.sessions.held_elsewhere(player, login, from, now) {
+                return false;
+            }
             let Some(session) = self.open(player, from) else {
                 return false;
             };
