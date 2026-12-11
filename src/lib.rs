@@ -24,6 +24,7 @@ pub mod players;
 pub mod proto;
 pub mod pump;
 pub mod relay;
+pub mod routes;
 pub mod tls;
 pub mod tunnels;
 pub mod words;
@@ -108,6 +109,9 @@ pub async fn start(
     }
     if config.cluster.enabled && !config.cluster.registry.is_empty() {
         tokio::spawn(cluster::uplink(Arc::clone(&relay)));
+    }
+    if config.routes.enabled {
+        tokio::spawn(routes::run(Arc::clone(&relay)));
     }
     tokio::spawn(relay::maintenance(Arc::clone(&relay)));
     let totals = relay.totals();

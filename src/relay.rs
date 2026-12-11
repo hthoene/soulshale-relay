@@ -275,6 +275,8 @@ pub struct Relay {
     pub checker: crate::checker::Checker,
     /// Rates of the last second and their recent history (dashboard).
     pub rates: crate::metrics::Rates,
+    /// The hosting panel's route table (`[routes]`).
+    pub routes: crate::routes::Routes,
     next_id: AtomicU64,
     bans_mtime: Mutex<Option<std::time::SystemTime>>,
 }
@@ -323,6 +325,7 @@ impl Relay {
             filter: RwLock::new(Arc::new(filter)),
             checker: crate::checker::Checker::default(),
             rates: crate::metrics::Rates::default(),
+            routes: crate::routes::Routes::default(),
             next_id: AtomicU64::new(1),
             bans_mtime: Mutex::new(None),
         });

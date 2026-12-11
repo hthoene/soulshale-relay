@@ -184,6 +184,18 @@ async fn player(
         return;
     };
     drop(permit);
+    // A relay in front of a hosting panel serves the panel's names only.
+    if relay.config().routes.enabled {
+        let request = crate::routes::Request {
+            head: head.bytes().to_vec(),
+            handshake: head.handshake,
+            protocol,
+            login: intent != Intent::Status,
+            name,
+        };
+        crate::routes::player(socket, addr, &relay, request).await;
+        return;
+    }
     let Some(tunnel) = relay.registry.get(&name) else {
         // Online on another relay of the cluster: pass the player on (once).
         if !forwarded && let Some(peer) = relay.cluster.locate(&name) {
