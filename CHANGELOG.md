@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `[routes]`: a relay in front of a hosting panel. It keeps the panel's route table (long
+  polling with a bearer token) and forwards players of its names straight to the servers'
+  addresses, holds logins while a server starts or moves (`hold-seconds`), answers pings and
+  logins of stopped, suspended and unknown names with a message, reports its numbers to the
+  panel, and can send the player's address in a PROXY v2 header (`proxy-protocol`).
 - `capacity.mode = "auto"` sees the limits of the relay's own cgroup (a systemd unit's
   `MemoryMax` and `CPUQuota`), not only those of a container: memory and CPU use are measured
   against them.

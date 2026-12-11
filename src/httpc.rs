@@ -1,5 +1,6 @@
-//! A small HTTP/1.1 client for the name check service: one POST per connection, plain or
-//! TLS (web PKI), the answer read to its end (at most 256 KiB).
+//! A small HTTP/1.1 client for the name check service and the route table of the hosting
+//! panel: one request per connection, plain or TLS (web PKI), the answer read to its end (at
+//! most 256 KiB, or the limit the caller gives).
 
 use std::sync::Arc;
 
@@ -76,6 +77,22 @@ pub async fn post_json(
     bearer: Option<&str>,
     body: &str,
 ) -> std::io::Result<(u16, Vec<u8>)> {
+    request("POST", url, bearer, body, MAX_ANSWER).await
+}
+
+/// GETs a URL; returns the status code and the answer's body (at most `max` bytes). The caller
+/// sets the timeout.
+pub async fn get(url: &Url, bearer: Option<&str>, max: usize) -> std::io::Result<(u16, Vec<u8>)> {
+    request("GET", url, bearer, "", max).await
+}
+
+async fn request(
+    method: &str,
+    url: &Url,
+    bearer: Option<&str>,
+    body: &str,
+    max: usize,
+) -> std::io::Result<(u16, Vec<u8>)> {
     let socket = TcpStream::connect((url.host.as_str(), url.port)).await?;
     let _ = socket.set_nodelay(true);
     let host = if url.port == if url.tls { 443 } else { 80 } {
@@ -84,7 +101,7 @@ pub async fn post_json(
         format!("{}:{}", url.host, url.port)
     };
     let mut request = format!(
-        "POST {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: soulshale-relay/{}\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "{method} {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: soulshale-relay/{}\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
         url.path,
         env!("CARGO_PKG_VERSION"),
         body.len()
@@ -100,15 +117,16 @@ pub async fn post_json(
         let tls = tokio_rustls::TlsConnector::from(client_config())
             .connect(name, socket)
             .await?;
-        exchange(tls, request.as_bytes()).await
+        exchange(tls, request.as_bytes(), max).await
     } else {
-        exchange(socket, request.as_bytes()).await
+        exchange(socket, request.as_bytes(), max).await
     }
 }
 
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     mut s: S,
     request: &[u8],
+    max: usize,
 ) -> std::io::Result<(u16, Vec<u8>)> {
     s.write_all(request).await?;
     s.flush().await?;
@@ -119,7 +137,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
             Ok(0) => break,
             Ok(n) => {
                 answer.extend_from_slice(chunk.get(..n).unwrap_or_default());
-                if answer.len() > MAX_ANSWER {
+                if answer.len() > max {
                     return Err(std::io::Error::other("answer too large"));
                 }
             }

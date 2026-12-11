@@ -43,6 +43,38 @@ pub struct Config {
     pub cluster: Cluster,
     /// Answering DNS for the domain.
     pub dns: Dns,
+    /// Servers of a hosting panel, reached directly instead of through tunnels.
+    pub routes: Routes,
+}
+
+/// Servers of a hosting panel: the relay fetches the panel's route table (name, server address,
+/// state) and forwards players of those names straight to the server's address.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case", default)]
+pub struct Routes {
+    /// Fetch the route table and forward its names.
+    pub enabled: bool,
+    /// Base URL of the panel (`https://panel.example.org`).
+    pub panel: String,
+    /// Environment variable with the panel's gateway token.
+    pub token_env: String,
+    /// Send a PROXY v2 header with the player's address to the servers (only when they accept
+    /// it from this relay).
+    pub proxy_protocol: bool,
+    /// Seconds a login waits for a server that is starting or moving.
+    pub hold_seconds: u64,
+}
+
+impl Default for Routes {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            panel: String::new(),
+            token_env: "SOULSHALE_RELAY_ROUTES_TOKEN".into(),
+            proxy_protocol: false,
+            hold_seconds: 25,
+        }
+    }
 }
 
 /// Listen addresses.
@@ -337,6 +369,7 @@ impl Default for Config {
             dashboard: Dashboard::default(),
             cluster: Cluster::default(),
             dns: Dns::default(),
+            routes: Routes::default(),
         }
     }
 }
@@ -583,6 +616,14 @@ impl Config {
         }
         self.check_names()?;
         self.check_cluster()?;
+        if self.routes.enabled
+            && crate::httpc::Url::parse(self.routes.panel.trim_end_matches('/')).is_none()
+        {
+            return Err("routes.panel must be an http(s) URL".into());
+        }
+        if self.routes.hold_seconds > 120 {
+            return Err("routes.hold-seconds: at most 120".into());
+        }
         if !self.dns.listen.is_empty() {
             self.dns
                 .listen

@@ -211,3 +211,17 @@ listen = ""
 ttl = 30
 # Queries per address and second.
 queries-per-second = 20.0
+
+[routes]
+# Servers of a Soulshale hosting panel: the relay fetches the panel's route table and forwards
+# players of those names straight to the server (no tunnel). Logins to a server that is
+# starting or moving wait for it; stopped servers answer with a message.
+enabled = false
+# Base URL of the panel, e.g. "https://panel.example.org".
+panel = ""
+# Environment variable holding the panel's gateway token.
+token-env = "SOULSHALE_RELAY_ROUTES_TOKEN"
+# Send the player's address to the servers in a PROXY v2 header (only when they accept it).
+proxy-protocol = false
+# Seconds a login waits for a server that is starting or moving.
+hold-seconds = 25
