@@ -16,7 +16,7 @@ USAGE:
                                                  send an admin command to the running relay
     soulshale-relay check-config [-c <relay.toml>]
     soulshale-relay example-config               print the documented configuration
-    soulshale-relay --version
+    soulshale-relay --version | --help
 
 The configuration defaults to ./relay.toml or $SOULSHALE_RELAY_CONFIG.
 
@@ -36,9 +36,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    match args.first().map(String::as_str) {
-        None | Some("run") => {
-            if args.iter().any(|a| a == "--init-config")
+    // `--init-config` alone runs the relay too, as the usage says.
+    let (command, rest) = match args.first().map(String::as_str) {
+        None | Some("--init-config") => ("run", &args[..]),
+        Some(c) => (c, &args[1..]),
+    };
+    match command {
+        "run" if rest.iter().all(|a| a == "--init-config") => {
+            if !rest.is_empty()
                 && let Err(e) = init_config(&config_path)
             {
                 eprintln!("{}: {e}", config_path.display());
@@ -46,8 +51,8 @@ fn main() -> ExitCode {
             }
             run(&config_path)
         }
-        Some("ctl") => ctl(&config_path, &args[1..]),
-        Some("check-config") => match Config::load(&config_path) {
+        "ctl" => ctl(&config_path, rest),
+        "check-config" if rest.is_empty() => match Config::load(&config_path) {
             Ok(_) => {
                 println!("{}: ok", config_path.display());
                 ExitCode::SUCCESS
@@ -57,17 +62,21 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Some("example-config") => {
+        "example-config" if rest.is_empty() => {
             print!("{}", config::EXAMPLE);
             ExitCode::SUCCESS
         }
-        Some("--version" | "-V") => {
+        "--version" | "-V" if rest.is_empty() => {
             println!("soulshale-relay {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Some(_) => {
-            eprintln!("{USAGE}{}", admin::HELP);
-            ExitCode::FAILURE
+        "--help" | "-h" | "help" if rest.is_empty() => {
+            print!("{USAGE}{}", admin::HELP);
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprint!("{USAGE}{}", admin::HELP);
+            ExitCode::from(2)
         }
     }
 }
