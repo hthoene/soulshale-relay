@@ -63,6 +63,9 @@ pub struct Routes {
     pub proxy_protocol: bool,
     /// Seconds a login waits for a server that is starting or moving.
     pub hold_seconds: u64,
+    /// UDP address of the voice chat port shared by the servers with voice chat
+    /// (`0.0.0.0:24454`); empty = off.
+    pub voice: String,
 }
 
 impl Default for Routes {
@@ -73,6 +76,7 @@ impl Default for Routes {
             token_env: "SOULSHALE_RELAY_ROUTES_TOKEN".into(),
             proxy_protocol: false,
             hold_seconds: 25,
+            voice: String::new(),
         }
     }
 }
@@ -623,6 +627,12 @@ impl Config {
         }
         if self.routes.hold_seconds > 120 {
             return Err("routes.hold-seconds: at most 120".into());
+        }
+        if !self.routes.voice.is_empty() {
+            self.routes
+                .voice
+                .parse::<SocketAddr>()
+                .map_err(|e| format!("routes.voice: {e}"))?;
         }
         if !self.dns.listen.is_empty() {
             self.dns

@@ -55,6 +55,9 @@ pub struct Route {
     pub address: String,
     /// What to do.
     pub state: State,
+    /// The server runs the voice chat on UDP at the same address.
+    #[serde(default)]
+    pub voice: bool,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +86,8 @@ pub struct Routes {
     held: AtomicU64,
     connections: AtomicU64,
     players: Mutex<HashMap<String, u64>>,
+    /// Players of servers with voice chat (`routes.voice`).
+    pub voice: crate::voice::Voice,
 }
 
 impl Default for Routes {
@@ -95,6 +100,7 @@ impl Default for Routes {
             held: AtomicU64::new(0),
             connections: AtomicU64::new(0),
             players: Mutex::default(),
+            voice: crate::voice::Voice::default(),
         }
     }
 }
@@ -222,6 +228,7 @@ pub async fn player(mut socket: TcpStream, addr: SocketAddr, relay: &Arc<Relay>,
         name: name.to_owned(),
         address: String::new(),
         state: State::Unknown,
+        voice: false,
     });
     let config = relay.config();
     if matches!(route.state, State::Starting | State::Moving) && login {
@@ -247,6 +254,15 @@ pub async fn player(mut socket: TcpStream, addr: SocketAddr, relay: &Arc<Relay>,
         }
         return;
     }
+    let mut head = head;
+    // The voice chat port takes this player's datagrams while the connection lasts.
+    let uuid = if login && route.voice && !config.routes.voice.is_empty() {
+        let wait = Duration::from_secs(config.timeouts.handshake);
+        crate::voice::read_login(&mut socket, &mut head, handshake_len, wait).await
+    } else {
+        None
+    };
+    let _voice = uuid.map(|uuid| relay.routes.voice.register(addr.ip(), uuid, &route.name));
     forward(socket, addr, relay, &route, &head, login).await;
 }
 
@@ -263,6 +279,7 @@ async fn hold(relay: &Relay, name: &str, max: Duration) -> Route {
                     name: name.to_owned(),
                     address: String::new(),
                     state: State::Unknown,
+                    voice: false,
                 };
             }
             Some(r) => {
